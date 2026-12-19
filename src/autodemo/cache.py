@@ -60,6 +60,11 @@ def artifact_key(
         payload["browser_version"] = browser_version
         payload["cursor_highlight"] = demo.cursor_highlight
         payload["mask_selectors"] = demo.mask_selectors
+        payload["page_background"] = demo.page_background
+        payload["freeze_animations"] = demo.freeze_animations
+        payload["setup"] = demo.setup
+        payload["shared_setup"] = demo.shared_setup
+        payload["fingerprint"] = demo.fingerprint
     else:
         payload["window"] = demo.window
         payload["desktop"] = {

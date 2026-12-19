@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
+import statistics
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .av import ffmpeg_bin, ffprobe_duration, probe_media
+from .av import ffmpeg, ffmpeg_bin, ffprobe_duration, probe_media
 
 BLANK_PAGE = "BLANK_PAGE"
 BLACK_FRAME = "BLACK_FRAME"
 FREEZE_FRAME = "FREEZE_FRAME"
+WHITE_SCREEN = "WHITE_SCREEN"
 SILENCE = "SILENCE"
 AUDIO_MISSING = "AUDIO_MISSING"
 AUDIO_TRUNCATED = "AUDIO_TRUNCATED"
@@ -203,12 +207,101 @@ def _analyze_media(
     return blacks, silences, freezes
 
 
+def _frame_is_white(image) -> bool:
+    """F2：纯白判定——近白像素占比 >90% 且整帧无结构（灰度标准差近 0），避免浅色页误报。"""
+    small = image.resize((64, 36))
+    pixels = list(small.getdata())
+    near_white = sum(1 for p in pixels if min(p[:3]) > 238)
+    if near_white / len(pixels) <= 0.9:
+        return False
+    gray = [(p[0] * 299 + p[1] * 587 + p[2] * 114) // 1000 for p in pixels]
+    return statistics.pstdev(gray) < 3.0
+
+
+def _white_run_finding(
+    frames: list[Path], fps: int, shot_id: str, evidence_dir: Path | None
+) -> dict:
+    """把一段连续纯白帧转成 finding（起止时间 + 代表帧路径）。"""
+    start = (int(frames[0].stem[1:]) - 1) / fps
+    end = (int(frames[-1].stem[1:]) - 1) / fps
+    evidence = [str(frames[len(frames) // 2])]
+    if evidence_dir is not None:
+        try:
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            target = evidence_dir / f"{shot_id}.white-run.jpg"
+            shutil.copy2(frames[len(frames) // 2], target)
+            evidence = [str(target)]
+        except Exception:
+            pass
+    return make_finding(
+        WHITE_SCREEN,
+        shot_id,
+        f"连续纯白段：{start:.1f}s–{end:.1f}s（{fps}fps 抽帧，{len(frames)} 帧纯白）",
+        severity="warning",
+        retryable=False,
+        evidence=evidence,
+        suggested_action="检查应用页首屏加载；可为 demo 配置 page_background 与 ready 遮罩",
+    )
+
+
+def check_white_screen(
+    video,
+    shot_id: str,
+    config: QualityConfig,
+    *,
+    fps: int = 2,
+    min_frames: int = 3,
+    evidence_dir: str | Path | None = None,
+) -> list[dict]:
+    """F2：视频级白屏质检——连续 ≥min_frames 帧纯白/单色即报 WHITE_SCREEN。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return []
+    findings: list[dict] = []
+    frames_dir = Path(tempfile.mkdtemp(prefix="autodemo-white-"))
+    ev_dir = Path(evidence_dir) if evidence_dir is not None else None
+    try:
+        ffmpeg(
+            [
+                "-y",
+                "-i",
+                str(video),
+                "-vf",
+                f"fps={fps}",
+                "-q:v",
+                "2",
+                str(frames_dir / "f%04d.jpg"),
+            ]
+        )
+        frames = sorted(frames_dir.glob("f*.jpg"))
+        run: list[Path] = []
+        for frame in frames:
+            is_white = False
+            try:
+                is_white = _frame_is_white(Image.open(frame).convert("RGB"))
+            except Exception:
+                is_white = False
+            if is_white:
+                run.append(frame)
+            else:
+                if len(run) >= min_frames:
+                    findings.append(_white_run_finding(run, fps, shot_id, ev_dir))
+                run = []
+        if len(run) >= min_frames:
+            findings.append(_white_run_finding(run, fps, shot_id, ev_dir))
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+    return findings
+
+
 def check_video_quality(
     video,
     shot_id: str,
     config: QualityConfig,
     *,
     narration_window: tuple[float, float] | None = None,
+    allow_freeze: bool = False,
 ) -> list[dict]:
     """Detect black frames, frozen video, missing/truncated audio and silence."""
     video = Path(video)
@@ -245,12 +338,20 @@ def check_video_quality(
                 make_finding(
                     FREEZE_FRAME,
                     shot_id,
-                    f"成片存在长时间静止画面：占比 {ratio:.0%}（{freeze_time:.1f}s / {duration:.1f}s），冻结区间 {spans}",
-                    severity="warning",
+                    (
+                        f"（图卡/读屏豁免）成片存在长时间静止画面：占比 {ratio:.0%}"
+                        f"（{freeze_time:.1f}s / {duration:.1f}s），冻结区间 {spans}"
+                        if allow_freeze
+                        else f"成片存在长时间静止画面：占比 {ratio:.0%}（{freeze_time:.1f}s / {duration:.1f}s），冻结区间 {spans}"
+                    ),
+                    severity="info" if allow_freeze else "warning",
                     retryable=False,
                     suggested_action=(
-                        "确认页面是否卡住或长时间未变化；静态讲解页可提高 "
-                        "demo.quality.freeze_frame_ratio 或 min_freeze_duration"
+                        "图卡/读屏镜头默认豁免，可设 allow_freeze: true 显式声明"
+                        if allow_freeze
+                        else "确认页面是否卡住或长时间未变化；静态讲解页可提高 "
+                        "demo.quality.freeze_frame_ratio 或 min_freeze_duration，"
+                        "或给镜头设 allow_freeze: true"
                     ),
                 )
             )

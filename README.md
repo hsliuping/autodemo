@@ -128,7 +128,10 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | --- | --- |
 | `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖、多格式产物依赖为可选项） |
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
-| `autodemo preflight <demo.yaml>` | 只跑 `preflight` 环境前置检查（环境变量/文件/TCP/HTTP），不录制不构建 |
+| `autodemo preflight <demo.yaml>` | 只跑环境前置检查（`preflight` 声明的环境变量/文件/TCP/HTTP/tools，以及 `demo.login` 登录体检、`demo.disk_min_gb` 磁盘余量与 ffmpeg 探测），不录制不构建 |
+| `autodemo verify <demo.yaml> [--srt x.srt]` | 交付校验：SRT 与 YAML 旁白逐字核对（剥离汉字与 ASCII 间空格属可接受差异）、未解析占位符/未设置环境变量、等待预算与末镜 continuation 提示 |
+| `autodemo cards serve <dir> [--port 8765]` | 拉起图卡素材静态服务（`demo.cards_dir` 配置后 `record`/`build` 会自动拉起并在结束时关闭） |
+| `autodemo cards lint <dir>` | 图卡素材 lint：卡片目录必须含 `styles.css`、HTML 引用的类名需在样式中定义 |
 | `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → SRT + 成片；`--burn` 时增加硬字幕版本） |
@@ -212,8 +215,35 @@ shots:         # 每个镜头：id + narration + steps
 | 滚动 | `- scroll: {dy: 400}` |
 | 执行 JS | `- eval: "window.scrollTo(0,0)"` |
 | 截图存档 | `- screenshot: assets/step1.png` |
+| 首屏就绪遮罩 | `- ready: {selector: ".depth-option", timeout: 10, mask: "正在载入…"}`（或 `fn: "() => ..."`；超时保持遮罩不报错） |
+| 等元素消失 | `- wait_gone: ".el-loading-mask"` |
+| 等 JS 判据为真 | `- wait_function: "() => document.querySelectorAll('.row').length >= 3"` |
+| 等文本出现 | `- wait_text: "已入库"` |
+| 等按钮可用 | `- wait_enabled: "button.el-button--primary"` |
 
 镜头 ID 只能使用字母、数字、下划线和连字符，并且在同一个 YAML 中必须唯一。
+
+### 录制稳定性与质检增强字段
+
+```yaml
+demo:
+  page_background: "#0f172a"   # 首屏深色底（init script + CDP 默认底色），配合 ready 遮罩消除开镜白屏
+  freeze_animations: true      # 禁用 transition/animation 并把 loading mask 透明化，避免 SPA 快速切换灰白帧
+  cards_dir: assets/cards      # 图卡根目录，record/build 自动拉起 8765 静态服务
+  pre_record: [https://.../api/reset, scripts/seed.py]   # 录制前钩子（HTTP GET 或本地 Python 脚本）
+  post_record: [scripts/cleanup.py]                      # 录制后清理钩子（失败不阻断）
+  login: {path: /login, ready: ".dashboard"}             # 登录体检（凭据走 AUTODEMO_USER/AUTODEMO_PASS）
+  disk_min_gb: 5               # 磁盘余量阈值
+  fingerprint: "v4.1.0-beta.1" # 录制环境指纹；变化时缓存失效并提示全量重录
+  shared_setup: true           # setup 与首镜共享同一 context/page
+shots:
+  - id: overview
+    tail: 3.0                  # 覆盖全局 tail 的镜头级停留秒数
+    allow_freeze: true         # 静态图卡/读屏镜头豁免 FREEZE_FRAME（降级 info）
+```
+
+- 质检新增 `WHITE_SCREEN`（连续 ≥3 帧纯白/无结构画面）、`CUT`/`PAD`（镜头视频超出 target 被裁切 / 不足 target 克隆末帧）与失败现场 `visibility.json`（失败元素祖先链的 display/visibility/opacity 与 collapse 状态）。
+- `continuation: true` 的末镜切分已改为输出侧 `-ss` 精确重编码；末镜挂 continuation 会在录制与 `verify` 中给出提示。
 
 ## 脚本复用与环境前置检查（M8）
 

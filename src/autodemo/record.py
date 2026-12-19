@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -12,7 +15,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, sync_playwright
 
-from .av import ensure_tool, ffmpeg, ffprobe_duration
+from .av import ensure_tool, ffmpeg, ffprobe_duration, probe_media
 from .cache import artifact_key, browser_version, is_reusable, mark_reused, write_meta
 from .qc import check_blank_page, check_page_diagnostics
 from .schema import SUPPORTED_ACTIONS, Demo, Shot
@@ -162,6 +165,42 @@ def install_mask_selectors(context, selectors: list[str]) -> None:
     context.add_init_script(script)
 
 
+def _cdp_color(value: str) -> dict | None:
+    """把 #rrggbb / #rrggbbaa 解析为 CDP RGBA 对象。"""
+    text = value.strip().lstrip("#")
+    if len(text) not in (6, 8) or any(ch not in "0123456789abcdefABCDEF" for ch in text):
+        return None
+    r, g, b = (int(text[i : i + 2], 16) for i in (0, 2, 4))
+    a = int(text[6:8], 16) / 255 if len(text) == 8 else 1
+    return {"r": r, "g": g, "b": b, "a": a}
+
+
+def install_page_background(context, color: str) -> None:
+    """Paint a solid backdrop on the root element from document creation.
+
+    只作用于 documentElement 的内联背景，业务页面自己的 body/根容器背景加载后自然覆盖；
+    镜头脚本就绪后可自行 removeProperty 还原。
+    """
+    if not color:
+        return
+    script = f"""
+(() => {{
+  const color = {json.dumps(color)};
+  const apply = () => {{
+    const el = document.documentElement;
+    if (!el) return;
+    if (!el.hasAttribute('data-autodemo-bg')) el.setAttribute('data-autodemo-bg', '1');
+    el.style.setProperty('background', color);
+  }};
+  apply();
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', apply, {{ once: true }});
+  }}
+}})();
+"""
+    context.add_init_script(script)
+
+
 def _set_cursor_hidden(page: Page, hidden: bool) -> None:
     try:
         page.evaluate(
@@ -174,6 +213,160 @@ def _set_cursor_hidden(page: Page, hidden: bool) -> None:
     except Exception:
         # The cursor layer must never break the requested browser action.
         pass
+
+
+def install_freeze_animations(context, enabled: bool) -> None:
+    """F4：关闭 CSS 动画/过渡，透明化 loading mask 与 spinner（防 SPA 切换灰白帧）。"""
+    if not enabled:
+        return
+    context.add_init_script(
+        "() => { const s = document.createElement('style'); s.textContent ="
+        " '*{transition:none!important;animation:none!important}'"
+        " + ' .el-loading-mask{background:transparent!important}'"
+        " + ' .el-loading-mask .el-loading-spinner{display:none!important}'"
+        " + ' .el-loading-mask .el-loading-text{display:none!important}';"
+        " document.head.appendChild(s); }"
+    )
+
+
+def _ready_mask_js(mask_text: str) -> str:
+    """F1：注入全屏深色就绪遮罩（深蓝渐变 + 居中文案 + ⟳）。"""
+    return (
+        "() => {"
+        " const style = document.createElement('style');"
+        " style.textContent = '#demo-ready-mask{position:fixed;inset:0;z-index:2147483646;"
+        " display:flex;align-items:center;justify-content:center;"
+        " background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);"
+        " color:#e2e8f0;font-size:22px;letter-spacing:1px;"
+        " opacity:0;transition:opacity .18s ease;cursor:default;}'"
+        " ' #demo-ready-mask .demo-ready-text{display:flex;gap:10px;align-items:center;}'"
+        " ' #demo-ready-mask .demo-ready-spin{display:inline-block;}';"
+        " document.head.appendChild(style);"
+        " const mask = document.createElement('div'); mask.id = 'demo-ready-mask';"
+        " const text = document.createElement('span'); text.className = 'demo-ready-text';"
+        f" text.textContent = {json.dumps(mask_text, ensure_ascii=False)};"
+        " const spin = document.createElement('span'); spin.className = 'demo-ready-spin';"
+        " spin.textContent = '⟳'; text.appendChild(spin);"
+        " document.body.appendChild(mask);"
+        " requestAnimationFrame(() => mask.style.opacity = '1');"
+        " return mask.id; }"
+    )
+
+
+def _ready_release_js() -> str:
+    """就绪后移除根元素底色并淡出遮罩。"""
+    return (
+        "() => {"
+        " const mask = document.getElementById('demo-ready-mask');"
+        " if (mask) { mask.style.opacity = '0'; setTimeout(() => mask.remove(), 220); }"
+        " document.documentElement.style.removeProperty('background'); }"
+    )
+
+
+def _predicate_js(action: str, spec: str) -> str:
+    """把 wait_* 原语编译为 JS 真值表达式（selector/文本经 JSON 转义防注入）。"""
+    if action == "wait_gone":
+        selector = json.dumps(spec)
+        return (
+            "() => { const els = document.querySelectorAll(" + selector + ");"
+            " return els.length === 0 || Array.from(els).every("
+            " e => getComputedStyle(e).display === 'none'"
+            " || getComputedStyle(e).visibility === 'hidden'); }"
+        )
+    if action == "wait_text":
+        text = json.dumps(spec)
+        return "() => document.body ? document.body.innerText.includes(" + text + ") : false"
+    if action == "wait_enabled":
+        selector = json.dumps(spec)
+        return (
+            "() => { const els = document.querySelectorAll(" + selector + ");"
+            " if (els.length === 0) return false;"
+            " const el = els[els.length - 1];"
+            " return !el.disabled && el.getAttribute('aria-disabled') !== 'true'"
+            " && getComputedStyle(el).visibility !== 'hidden'; }"
+        )
+    return spec  # wait_function：调用方传完整函数体
+
+
+def _run_wait(page: Page, step: dict, shot_id: str, step_index: int) -> None:
+    """F3：wait_gone/wait_function/wait_text/wait_enabled 统一轮询（100ms，超时秒）。"""
+    action = _action_name(step)
+    spec = step[action]
+    timeout_ms = int(float(step.get("timeout", 8)) * 1000)
+    try:
+        page.wait_for_function(_predicate_js(action, spec), timeout=timeout_ms, polling=100)
+    except Exception as exc:
+        raise RuntimeError(
+            f"镜头 {shot_id} 第 {step_index} 步失败：动作={action} 等待超时 {timeout_ms}ms；{exc}"
+        ) from exc
+
+
+def _run_ready(page: Page, step: dict, shot_id: str, step_index: int) -> None:
+    """F1：goro 后立即显示深色遮罩，就绪判据满足后淡出；超时保持遮罩不报错。"""
+    spec = step["ready"]
+    timeout_ms = int(float(spec.get("timeout", 10)) * 1000)
+    mask_text = str(spec.get("mask") or "正在载入…")
+    try:
+        page.evaluate(_ready_mask_js(mask_text))
+        if spec.get("selector"):
+            page.wait_for_selector(spec["selector"], timeout=timeout_ms, polling=100)
+        else:
+            page.wait_for_function(spec["fn"], timeout=timeout_ms, polling=100)
+        page.evaluate(_ready_release_js())
+    except Exception:
+        # 宁缺勿造：超时保持遮罩（末帧深色+文案也远好于白屏）
+        return
+
+
+def _ancestor_visibility(page: Page, selector: str) -> dict:
+    """F10：失败元素祖先链可见性摘要（display/visibility/opacity + el-collapse 状态）。"""
+    try:
+        return page.evaluate(
+            """
+            (selector) => {
+              const els = document.querySelectorAll(selector);
+              if (els.length === 0) return {found: false, selector};
+              const el = els[els.length - 1];
+              const chain = [];
+              let node = el;
+              while (node && node !== document.body && chain.length < 8) {
+                const style = getComputedStyle(node);
+                chain.push({
+                  tag: node.tagName.toLowerCase(),
+                  display: style.display,
+                  visibility: style.visibility,
+                  opacity: style.opacity,
+                  hidden: node.hidden === true || node.getAttribute('aria-hidden') === 'true',
+                  cls: String(node.className || '').slice(0, 80),
+                });
+                node = node.parentElement;
+              }
+              const collapse = el.closest ? el.closest('.el-collapse-item') : null;
+              return {
+                found: true,
+                selector,
+                chain,
+                inside_collapse: !!collapse,
+                collapse_display: collapse ? getComputedStyle(collapse).display : null,
+              };
+            }
+            """,
+            selector,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"found": False, "selector": selector, "error": str(exc)}
+
+
+def _run_hook(item: str, *, label: str) -> None:
+    """F12：pre_record/post_record 钩子（http(s) GET 或本地 Python 脚本）。"""
+    if item.startswith(("http://", "https://")):
+        with urllib.request.urlopen(item, timeout=15) as resp:  # noqa: S310
+            resp.read()
+        return
+    path = Path(item)
+    if not path.is_file():
+        raise RuntimeError(f"{label} 钩子脚本不存在：{path}")
+    subprocess.run([sys.executable, str(path)], check=True)  # noqa: S603
 
 
 class ShotRecordError(RuntimeError):
@@ -191,6 +384,8 @@ class RecordedShot:
     path: Path
     reused: bool
     findings: list[dict] = field(default_factory=list)
+    allow_freeze: bool = False
+    timeline: dict = field(default_factory=dict)
 
 
 def _action_name(step: dict) -> str:
@@ -289,6 +484,7 @@ def _capture_failure(
     stem: str,
     evidence_root: Path | None = None,
     diag: dict | None = None,
+    selector: str = "",
 ) -> None:
     if page is None:
         return
@@ -305,6 +501,14 @@ def _capture_failure(
     except Exception:
         # Diagnostics must not replace the original automation error.
         pass
+    if selector:
+        summary = _ancestor_visibility(page, selector)
+        try:
+            (evidence / "visibility.json").write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            pass
     if diag is not None:
         try:
             _write_diagnostics(evidence, diag)
@@ -353,10 +557,22 @@ def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000
                     )
                 finally:
                     _set_cursor_hidden(page, False)
+            elif action == "ready":
+                _run_ready(page, step, shot_id, step_index)
+            elif action in {"wait_gone", "wait_function", "wait_text", "wait_enabled"}:
+                _run_wait(page, step, shot_id, step_index)
         except Exception as exc:
-            raise RuntimeError(
+            error = RuntimeError(
                 f"镜头 {shot_id} 第 {step_index} 步失败：动作={action}，目标={target!r}；原因：{exc}"
-            ) from exc
+            )
+            # F10：把失败目标带给 record_shots 采集祖先链可见性摘要
+            error.step_selector = (  # type: ignore[attr-defined]
+                target
+                if action
+                in {"click", "fill", "hover", "wait_for", "wait_gone", "wait_enabled"}
+                else ""
+            )
+            raise error from exc
 
 
 def _split_continuous_clip(
@@ -377,7 +593,8 @@ def _split_continuous_clip(
         end = start + 0.05
     if dest.exists():
         dest.unlink()
-    args: list[str] = ["-ss", f"{start:.3f}", "-i", str(raw)]
+    # F5：-ss 放输入侧在长 raw 上会落到末尾关键帧之后导致整段冻结；改放输出侧精确重编码。
+    args: list[str] = ["-i", str(raw), "-ss", f"{start:.3f}"]
     if end is not None:
         args += ["-t", f"{end - start:.3f}"]
     args += [
@@ -448,11 +665,49 @@ def record_shots(
             should_record = True
         else:
             should_record = not is_reusable(dest, key)
-            if not should_record:
-                mark_reused(dest, key)
+        # F13：事故期录的残片 webm（时长 0/解析失败）自动隔离，避免静默复用
+        if not should_record and dest.exists():
+            try:
+                info = probe_media(dest)
+            except Exception:
+                info = None
+            duration = float(info.get("duration") or 0.0) if isinstance(info, dict) else 0.0
+            invalid = isinstance(info, dict) and info.get("has_video", True) and duration <= 0.05
+            if invalid:
+                broken = dest.with_name(dest.name + ".broken")
+                try:
+                    dest.replace(broken)
+                    should_record = True
+                    print(
+                        f"[录制] 镜头 {shot.id} 旧 webm 不可用（时长 {duration:.2f}s），"
+                        f"已隔离为 {broken.name} 并重新录制"
+                    )
+                except Exception:
+                    pass
+        # F13：录制环境指纹变化提示全量重录（fingerprint 已进 cache key，会触发重录）
+        if should_record and demo.fingerprint and dest.exists():
+            old_meta = read_meta(dest)
+            if isinstance(old_meta, dict):
+                old_inputs = old_meta.get("inputs") or {}
+                old_fp = old_inputs.get("fingerprint", "") if isinstance(old_inputs, dict) else ""
+                if old_fp and old_fp != demo.fingerprint:
+                    print(
+                        f"[录制] 环境指纹变化（{old_fp} → {demo.fingerprint}），"
+                        f"镜头 {shot.id} 将重录；建议全量重录保持一致"
+                    )
+        if not should_record:
+            mark_reused(dest, key)
 
+        # F14：含 screenshot 步骤的图卡/读屏镜头自动豁免 FREEZE_FRAME
+        allow_freeze = shot.allow_freeze or any(
+            _action_name(step) == "screenshot" for step in shot.steps
+        )
         decisions[idx] = should_record
-        artifacts.append(RecordedShot(index=idx, id=shot.id, path=dest, reused=not should_record))
+        artifacts.append(
+            RecordedShot(
+                index=idx, id=shot.id, path=dest, reused=not should_record, allow_freeze=allow_freeze
+            )
+        )
 
     runs: list[list[int]] = []
     for idx, shot in enumerate(demo.shots, 1):
@@ -461,6 +716,8 @@ def record_shots(
         else:
             runs[-1].append(idx)
     pending_runs = [run for run in runs if any(decisions[idx] for idx in run)]
+    if demo.shots and demo.shots[-1].continuation:
+        print("[录制] 警告：末镜 continuation=true，末段切分易 FREEZE，建议末镜拆回独立 goto")
 
     if not pending_runs:
         print("[录制] 所有镜头素材均已存在，跳过浏览器录制")
@@ -470,7 +727,12 @@ def record_shots(
     if any(len(run) > 1 for run in pending_runs):
         ensure_tool("ffmpeg", "连续镜头分镜需要")
 
-    with sync_playwright() as p:
+    for item in demo.pre_record:
+        print(f"[钩子] pre_record: {item}")
+        _run_hook(item, label="pre_record")
+
+    try:
+        p = sync_playwright().start()
         browser = p.chromium.launch(headless=demo.headless, args=demo.browser_args)
 
         def new_context():
@@ -482,6 +744,8 @@ def record_shots(
             if demo.cursor_highlight:
                 install_cursor_highlight(context)
             install_mask_selectors(context, demo.mask_selectors)
+            install_page_background(context, demo.page_background)
+            install_freeze_animations(context, demo.freeze_animations)
             if demo.block_external:
                 base_host = urlsplit(demo.base_url).hostname or ""
 
@@ -497,9 +761,15 @@ def record_shots(
 
         ctx = new_context()
         setup_page: Page | None = None
+        shared_setup_page = False
         try:
             if demo.setup:
-                print(f"[录制] setup（不导出，{len(demo.setup)} 步）")
+                if demo.shared_setup:
+                    # F15：setup 与首镜共享同一页面/上下文，预热导航对首镜直接生效
+                    shared_setup_page = True
+                    print(f"[录制] setup（与首镜共享上下文，{len(demo.setup)} 步）")
+                else:
+                    print(f"[录制] setup（不导出，{len(demo.setup)} 步）")
                 setup_page = ctx.new_page()
                 setup_diag = _install_diagnostics(setup_page)
                 try:
@@ -510,14 +780,32 @@ def record_shots(
                     )
                     raise
                 finally:
-                    setup_page.close()
-                    setup_page = None
+                    if not shared_setup_page:
+                        setup_page.close()
+                        setup_page = None
 
-            for run in pending_runs:
+            for run_index, run in enumerate(pending_runs):
                 first_idx = run[0]
                 first_shot = demo.shots[first_idx - 1]
-                shot_ctx = new_context() if first_shot.fresh_context else ctx
-                page = shot_ctx.new_page()
+                if shared_setup_page and run_index == 0 and first_idx == 1:
+                    shot_ctx = ctx
+                    page = setup_page
+                    setup_page = None
+                else:
+                    shot_ctx = new_context() if first_shot.fresh_context else ctx
+                    page = shot_ctx.new_page()
+                if demo.page_background:
+                    # Chromium only: 把渲染器默认底色（含导航提交瞬间的空白帧）设为深色
+                    color = _cdp_color(demo.page_background)
+                    if color:
+                        try:
+                            cdp = shot_ctx.new_cdp_session(page)
+                            cdp.send(
+                                "Emulation.setDefaultBackgroundColorOverride",
+                                {"color": color},
+                            )
+                        except Exception:
+                            pass
                 diag = _install_diagnostics(page)
                 video = page.video
                 t0 = time.monotonic()
@@ -596,7 +884,7 @@ def record_shots(
                                     shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"
                                 )
                             write_meta(dest, keys[idx])
-                except Exception:
+                except Exception as exc:
                     failed_shot = demo.shots[active_idx - 1]
                     _capture_failure(
                         page,
@@ -604,6 +892,7 @@ def record_shots(
                         f"{active_idx:02d}-{failed_shot.id}",
                         evidence_root=evidence_root,
                         diag=diag,
+                        selector=getattr(exc, "step_selector", ""),
                     )
                     try:
                         page.close()
@@ -620,6 +909,14 @@ def record_shots(
                 except Exception:
                     pass
             browser.close()
+            p.stop()
+    finally:
+        for item in demo.post_record:
+            try:
+                print(f"[钩子] post_record: {item}")
+                _run_hook(item, label="post_record")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[钩子] post_record 失败：{item}；{exc}")
 
     shutil.rmtree(tmp, ignore_errors=True)
     return artifacts

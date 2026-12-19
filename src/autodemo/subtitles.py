@@ -76,18 +76,22 @@ def build_srt(
     items: list[dict],
     lead: float,
     tail: float,
+    tails: list[float] | None = None,
 ) -> str:
     """items: [{chunks: [str], audio: float}] in shot order.
 
     Shot i occupies [lead + audio + tail] seconds on the global timeline;
     subtitles sit inside its narration window, spread proportionally.
+
+    ``tails`` 允许按镜头覆盖全局 tail（Shot.tail），用于读屏/图卡镜头加长停留。
     """
     lines: list[str] = []
     idx = 0
     cursor = 0.0
-    for item in items:
+    for index, item in enumerate(items):
         audio = float(item["audio"])
         start = cursor + lead
+        shot_tail = float(tails[index]) if tails is not None and index < len(tails) else float(tail)
         total_chars = sum(len(c) for c in item["chunks"]) or 1
         pos = start
         for c in item["chunks"]:
@@ -98,7 +102,7 @@ def build_srt(
             lines.append(c)
             lines.append("")
             pos += dur
-        cursor += lead + audio + tail
+        cursor += lead + audio + shot_tail
     return "\n".join(lines)
 
 

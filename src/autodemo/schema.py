@@ -22,6 +22,11 @@ WEB_ACTIONS = {
     "wait_for",
     "scroll",
     "eval",
+    "ready",
+    "wait_gone",
+    "wait_function",
+    "wait_text",
+    "wait_enabled",
 }
 SHARED_ACTIONS = {"wait", "screenshot"}
 WIN_ACTIONS = {
@@ -160,6 +165,7 @@ class PreflightConfig:
     files: list[str] = field(default_factory=list)
     tcp: list[dict[str, Any]] = field(default_factory=list)
     http: list[dict[str, Any]] = field(default_factory=list)
+    tools: bool = False  # true 时额外探测 ffmpeg/ffprobe
 
     @property
     def empty(self) -> bool:
@@ -182,6 +188,8 @@ class Shot:
     steps: list[dict] = field(default_factory=list)
     fresh_context: bool = False
     continuation: bool = False
+    tail: float | None = None       # 覆盖 demo.tail（秒）；None 表示继承全局
+    allow_freeze: bool = False      # 图卡/读屏镜头：FREEZE_FRAME 降级为 info
 
 
 @dataclass
@@ -197,8 +205,17 @@ class Demo:
     headless: bool = False
     cursor_highlight: bool = True
     mask_selectors: list[str] = field(default_factory=list)
+    page_background: str = ""      # 首屏底色（文档创建即注入，避免白屏闪光）
     browser_args: list[str] = field(default_factory=list)
     block_external: bool = False
+    freeze_animations: bool = False  # 关闭 CSS 动画/过渡并透明化 loading mask
+    cards_dir: str = ""              # 图卡素材目录（build 时自动拉起静态服务并 lint）
+    pre_record: list[str] = field(default_factory=list)   # 录制前钩子（URL 或本地脚本）
+    post_record: list[str] = field(default_factory=list)  # 录制后钩子（URL 或本地脚本）
+    shared_setup: bool = False       # setup 与首镜共享同一浏览器上下文
+    fingerprint: str = ""            # 录制环境指纹（服务版本/构建号），变化时提示全量重录
+    login: dict[str, Any] = field(default_factory=dict)   # 录制前登录体检配置
+    disk_min_gb: float = 0.0         # preflight 磁盘余量阈值（GB，0 表示不检查）
     lead: float = 0.5      # seconds of silence before narration in each shot
     tail: float = 1.0      # seconds held on last frame after narration
     subtitle_max_chars: int = 20
@@ -428,7 +445,31 @@ def _validate_steps(steps_raw: Any, location: str, platform: str = "web") -> lis
             raise ValueError(f"{where} 的动作 {action} 仅适用于 platform: win32")
         if platform == "win32" and action in WEB_ACTIONS:
             raise ValueError(f"{where} 的动作 {action} 仅适用于 platform: web")
-        if action in {"click", "press", "hover", "wait_for", "eval", "screenshot"}:
+        if action == "ready":
+            spec = step[action]
+            if not isinstance(spec, dict):
+                raise ValueError(
+                    f"{where} 的 ready 必须是映射，例如 {{selector: '.app-ready', timeout: 10}}"
+                )
+            unknown_ready = [key for key in spec if key not in {"selector", "fn", "timeout", "mask"}]
+            if unknown_ready:
+                raise ValueError(f"{where} 的 ready 包含未知字段：{', '.join(unknown_ready)}")
+            has_selector = isinstance(spec.get("selector"), str) and bool(spec["selector"].strip())
+            has_fn = isinstance(spec.get("fn"), str) and bool(spec["fn"].strip())
+            if has_selector == has_fn:
+                raise ValueError(f"{where} 的 ready 必须且只能包含 selector 或 fn 之一")
+            if "timeout" in spec and (not _is_number(spec["timeout"]) or spec["timeout"] <= 0):
+                raise ValueError(f"{where} 的 ready.timeout 必须是正数秒")
+            if "mask" in spec and not isinstance(spec["mask"], str):
+                raise ValueError(f"{where} 的 ready.mask 必须是字符串")
+        elif action in {"wait_gone", "wait_enabled", "wait_function", "wait_text"}:
+            if not isinstance(step[action], str) or not step[action].strip():
+                raise ValueError(f"{where} 的 {action} 必须是非空字符串")
+            if action == "wait_function" and "timeout" not in step:
+                raise ValueError(f"{where} 的 wait_function 必须显式指定 timeout（秒）")
+            if "timeout" in step and (not _is_number(step["timeout"]) or step["timeout"] <= 0):
+                raise ValueError(f"{where} 的 {action} timeout 必须是正数秒")
+        elif action in {"click", "press", "hover", "wait_for", "eval", "screenshot"}:
             if not isinstance(step[action], str) or not step[action].strip():
                 raise ValueError(f"{where} 的 {action} 必须是非空字符串")
         elif action == "goto":
@@ -454,7 +495,7 @@ def _validate_steps(steps_raw: Any, location: str, platform: str = "web") -> lis
     return steps
 
 
-PREFLIGHT_KEYS = {"env", "files", "tcp", "http"}
+PREFLIGHT_KEYS = {"env", "files", "tcp", "http", "tools"}
 
 
 def _parse_port(value: Any, field_name: str) -> int:
@@ -483,6 +524,10 @@ def _parse_preflight(raw: Any, base_dir: Path) -> PreflightConfig:
     unknown = [key for key in raw if key not in PREFLIGHT_KEYS]
     if unknown:
         raise ValueError(f"preflight 包含未知字段：{', '.join(unknown)}")
+
+    tools = raw.get("tools", False)
+    if not isinstance(tools, bool):
+        raise ValueError("preflight.tools 必须是布尔值 true/false")
 
     env_raw = raw.get("env", [])
     if env_raw is None:
@@ -581,7 +626,7 @@ def _parse_preflight(raw: Any, base_dir: Path) -> PreflightConfig:
             }
         )
 
-    return PreflightConfig(env=env, files=files, tcp=tcp, http=http)
+    return PreflightConfig(env=env, files=files, tcp=tcp, http=http, tools=tools)
 
 
 def load_demo(
@@ -702,6 +747,13 @@ def load_demo(
         if continuation and platform != "web":
             raise ValueError(f"镜头 {shot_id}.continuation 仅支持 web 平台")
 
+        tail_raw = raw.get("tail", raw.get("hold"))
+        if tail_raw is not None and (not _is_number(tail_raw) or tail_raw < 0):
+            raise ValueError(f"镜头 {shot_id}.tail 必须是非负数字秒")
+        allow_freeze = raw.get("allow_freeze", False)
+        if not isinstance(allow_freeze, bool):
+            raise ValueError(f"镜头 {shot_id}.allow_freeze 必须是布尔值 true/false")
+
         shots.append(
             Shot(
                 id=shot_id,
@@ -709,6 +761,8 @@ def load_demo(
                 steps=_validate_steps(raw.get("steps") or [], f"镜头 {shot_id}.steps", platform),
                 fresh_context=fresh_context,
                 continuation=continuation,
+                tail=float(tail_raw) if tail_raw is not None else None,
+                allow_freeze=allow_freeze,
             )
         )
 
@@ -730,6 +784,11 @@ def load_demo(
         raise ValueError("demo.mask_selectors 必须是非空 CSS 选择器字符串列表")
     mask_selectors = [item.strip() for item in mask_selectors_raw]
 
+    page_background_raw = d.get("page_background", Demo.page_background)
+    if not isinstance(page_background_raw, str):
+        raise ValueError("demo.page_background 必须是颜色字符串")
+    page_background = page_background_raw.strip()
+
     browser_args_raw = d.get("browser_args", [])
     if not isinstance(browser_args_raw, list) or any(
         not isinstance(item, str) or not item.strip() for item in browser_args_raw
@@ -740,6 +799,74 @@ def load_demo(
     block_external = d.get("block_external", Demo.block_external)
     if not isinstance(block_external, bool):
         raise ValueError("demo.block_external 必须是布尔值 true/false")
+
+    freeze_animations = d.get("freeze_animations", Demo.freeze_animations)
+    if not isinstance(freeze_animations, bool):
+        raise ValueError("demo.freeze_animations 必须是布尔值 true/false")
+
+    cards_dir_raw = d.get("cards_dir", Demo.cards_dir)
+    if not isinstance(cards_dir_raw, str):
+        raise ValueError("demo.cards_dir 必须是字符串")
+    cards_dir = cards_dir_raw.strip()
+
+    def _parse_str_list(key: str) -> list[str]:
+        raw_list = d.get(key, [])
+        if not isinstance(raw_list, list) or any(
+            not isinstance(item, str) or not item.strip() for item in raw_list
+        ):
+            raise ValueError(f"demo.{key} 必须是非空字符串列表")
+        return [item.strip() for item in raw_list]
+
+    pre_record = _parse_str_list("pre_record")
+    post_record = _parse_str_list("post_record")
+
+    shared_setup = d.get("shared_setup", Demo.shared_setup)
+    if not isinstance(shared_setup, bool):
+        raise ValueError("demo.shared_setup 必须是布尔值 true/false")
+
+    fingerprint_raw = d.get("fingerprint", Demo.fingerprint)
+    if not isinstance(fingerprint_raw, str):
+        raise ValueError("demo.fingerprint 必须是字符串")
+    fingerprint = fingerprint_raw.strip()
+
+    login_raw = d.get("login")
+    if login_raw is not None and not isinstance(login_raw, dict):
+        raise ValueError("demo.login 必须是映射")
+    unknown_login = [
+        key
+        for key in (login_raw or {})
+        if key
+        not in {
+            "path",
+            "user_env",
+            "pass_env",
+            "user_selector",
+            "pass_selector",
+            "submit",
+            "ready",
+            "timeout",
+        }
+    ]
+    if unknown_login:
+        raise ValueError(f"demo.login 包含未知字段：{', '.join(unknown_login)}")
+    login: dict[str, Any] = {}
+    if login_raw is not None:
+        login = {
+            "path": str(login_raw.get("path") or "/login"),
+            "user_env": str(login_raw.get("user_env") or "AUTODEMO_USER"),
+            "pass_env": str(login_raw.get("pass_env") or "AUTODEMO_PASS"),
+            "user_selector": str(
+                login_raw.get("user_selector") or "input[name='username'], input[type='text']"
+            ),
+            "pass_selector": str(login_raw.get("pass_selector") or "input[type='password']"),
+            "submit": str(login_raw.get("submit") or "button[type='submit']"),
+            "ready": str(login_raw.get("ready") or ""),
+            "timeout": _as_positive_seconds(login_raw.get("timeout"), "demo.login.timeout", 15.0),
+        }
+
+    disk_min_gb = d.get("disk_min_gb", Demo.disk_min_gb)
+    if not isinstance(disk_min_gb, (int, float)) or isinstance(disk_min_gb, bool) or disk_min_gb < 0:
+        raise ValueError("demo.disk_min_gb 必须是非负数字")
 
     quality_raw = d.get("quality") or {}
     if not isinstance(quality_raw, dict):
@@ -895,8 +1022,17 @@ def load_demo(
         headless=bool(d.get("headless", Demo.headless)),
         cursor_highlight=cursor_highlight,
         mask_selectors=mask_selectors,
+        page_background=page_background,
         browser_args=browser_args,
         block_external=block_external,
+        freeze_animations=freeze_animations,
+        cards_dir=cards_dir,
+        pre_record=pre_record,
+        post_record=post_record,
+        shared_setup=shared_setup,
+        fingerprint=fingerprint,
+        login=login,
+        disk_min_gb=float(disk_min_gb),
         lead=_as_non_negative_number(d.get("lead"), "demo.lead", Demo.lead),
         tail=_as_non_negative_number(d.get("tail"), "demo.tail", Demo.tail),
         subtitle_max_chars=_as_positive_int(

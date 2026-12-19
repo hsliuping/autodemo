@@ -19,14 +19,16 @@ from .bundle import DEFAULT_VERSION, distribute_packages, package_demo, publish_
 from .ci import DEFAULT_VERSION as CI_DEFAULT_VERSION, run_ci
 from .release import DEFAULT_CHANGELOG, build_release as _build_release
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
-from .cache import artifact_key, is_reusable, mark_reused, write_meta
+from .cache import artifact_key, is_reusable, mark_reused, read_meta, write_meta
+from .cards import DEFAULT_CARDS_PORT, lint_cards, serve_cards
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
 from .preflight import require_preflight, run_preflight
-from .qc import check_subtitles, check_video_quality
+from .qc import check_subtitles, check_video_quality, check_white_screen, make_finding
 from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
 from .screen import record_screen
 from .subtitles import build_srt, split_chunks
+from .verify import verify_demo
 
 
 def _parse_only(values: list[str] | None) -> list[str] | None:
@@ -200,18 +202,39 @@ def _record_run(args) -> tuple[Demo, list]:
     demo = load_demo(args.demo, args.context)
     only = _parse_only(args.only)
     _validate_only(demo, only)
-    if not demo.preflight.empty:
-        require_preflight(demo, log=print)
+    require_preflight(demo, log=print, work_dir=args.out)
+    if demo.fingerprint:
+        mismatched: list[str] = []
+        for idx, shot in enumerate(demo.shots, 1):
+            meta = read_meta(Path(args.out) / f"{idx:02d}-{shot.id}.webm")
+            inputs = (meta or {}).get("inputs") or {}
+            if inputs.get("fingerprint") not in ("", demo.fingerprint):
+                mismatched.append(shot.id)
+        if mismatched:
+            print(
+                f"[缓存] 录制环境指纹变化（{'、'.join(mismatched)}），建议全量重录（--force）"
+            )
 
     from .record import record_shots
 
-    recordings = record_shots(
-        demo,
-        args.out,
-        only=only,
-        force=args.force,
-        evidence_dir=getattr(args, "evidence_dir", None),
-    )
+    if demo.cards_dir:
+        with serve_cards(demo.cards_dir) as server:
+            print(f"[图卡] 静态服务已拉起：{server['url']}（根目录 {demo.cards_dir}）")
+            recordings = record_shots(
+                demo,
+                args.out,
+                only=only,
+                force=args.force,
+                evidence_dir=getattr(args, "evidence_dir", None),
+            )
+    else:
+        recordings = record_shots(
+            demo,
+            args.out,
+            only=only,
+            force=args.force,
+            evidence_dir=getattr(args, "evidence_dir", None),
+        )
     return demo, recordings
 
 
@@ -297,6 +320,12 @@ def _produce_voice(
         if should_synth:
             from .tts import synth
 
+            # F13：旁白/上下文变更导致音频失效时明确提示
+            if audio_path.is_file() and not selected and not force:
+                previous = read_meta(audio_path) or {}
+                inputs = previous.get("inputs") or {}
+                if inputs.get("narration") not in (None, shot.narration):
+                    print(f"[配音] 镜头 {shot.id} 旁白已变更，旧音频失效，自动重新生成")
             print(f"[配音] {idx}/{len(demo.shots)} {shot.id}（{demo.voice}）")
             synth(shot.narration, demo.voice, demo.rate, audio_path)
             write_meta(audio_path, key)
@@ -343,8 +372,42 @@ def _voice(args) -> dict:
 
 def _srt(demo: Demo, items: list[dict], out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(build_srt(items, demo.lead, demo.tail), encoding="utf-8")
+    tails = [shot.tail if shot.tail is not None else demo.tail for shot in demo.shots]
+    out_path.write_text(build_srt(items, demo.lead, demo.tail, tails=tails), encoding="utf-8")
     print(f"[字幕] {out_path}")
+
+
+def _cut_pad_findings(metas: list[dict]) -> list[dict]:
+    """F6：CUT/PAD 显式化——视频超 target 或不足 target 的镜头写入质检发现。"""
+    findings: list[dict] = []
+    for meta in metas:
+        cut = float(meta.get("cut_seconds") or 0.0)
+        pad = float(meta.get("pad_seconds") or 0.0)
+        if cut > 0:
+            findings.append(
+                make_finding(
+                    "CUT",
+                    meta["id"],
+                    f"镜头视频 {meta['video_duration']:.2f}s 超过目标 {meta['target_duration']:.2f}s，"
+                    f"末尾 {cut:.2f}s 被裁掉（末尾动作可能丢失）",
+                    severity="warning",
+                    retryable=False,
+                    suggested_action="为该镜头增加 tail/hold，或减少录制末尾的等待",
+                )
+            )
+        if pad > 0:
+            findings.append(
+                make_finding(
+                    "PAD",
+                    meta["id"],
+                    f"镜头视频 {meta['video_duration']:.2f}s 不足目标 {meta['target_duration']:.2f}s，"
+                    f"克隆末帧 {pad:.2f}s",
+                    severity="info",
+                    retryable=False,
+                    suggested_action="确认末帧停留足够；必要时缩短 tail/hold",
+                )
+            )
+    return findings
 
 
 def _compose_paths(
@@ -376,7 +439,18 @@ def _compose_paths(
             raise FileNotFoundError(f"缺少素材: {video} / {audio}")
 
         audio_duration = ffprobe_duration(audio)
-        target = demo.lead + audio_duration + demo.tail
+        shot_tail = shot.tail if shot.tail is not None else demo.tail
+        target = demo.lead + audio_duration + shot_tail
+        try:
+            video_duration = float(probe_media(video)["duration"])
+        except Exception:
+            video_duration = 0.0
+        cut_seconds = round(max(video_duration - target, 0.0), 2)
+        if cut_seconds < 0.05:
+            cut_seconds = 0.0
+        pad_seconds = round(max(target - video_duration, 0.0), 2)
+        if pad_seconds < 0.05:
+            pad_seconds = 0.0
         clip = clips_dir / f"{idx:02d}-{shot.id}.mp4"
         key = clip_cache_key(video, audio, target, demo.lead, demo.compose)
         reused = is_reusable(clip, key)
@@ -387,6 +461,13 @@ def _compose_paths(
             print(f"[合成] {idx}/{len(demo.shots)} {shot.id} → {target:.1f}s")
             build_shot_clip(video, audio, target, clip, lead=demo.lead, spec=demo.compose)
             write_meta(clip, key)
+        flag = ""
+        if cut_seconds:
+            flag = f" [CUT {cut_seconds:.2f}s]"
+        elif pad_seconds:
+            flag = f" [PAD {pad_seconds:.2f}s]"
+        if flag:
+            print(f"[合成] {idx}/{len(demo.shots)} {shot.id}{flag}")
         clips.append(clip)
         metas.append(
             {
@@ -396,7 +477,10 @@ def _compose_paths(
                 "audio": str(audio.resolve()),
                 "clip": str(clip.resolve()),
                 "audio_duration": audio_duration,
+                "video_duration": round(video_duration, 2),
                 "target_duration": target,
+                "cut_seconds": cut_seconds,
+                "pad_seconds": pad_seconds,
                 "clip_reused": reused,
             }
         )
@@ -426,7 +510,7 @@ def _compose(args) -> dict:
         finding
         for shot in demo.shots
         for finding in check_subtitles(srt_path, shot.id, shot.narration, demo.quality)
-    ]
+    ] + _cut_pad_findings(metas)
     for finding in findings:
         print(f"[质检] 镜头 {finding['shot_id']}: {finding['code']} - {finding['message']}")
 
@@ -452,6 +536,9 @@ def _compose(args) -> dict:
                 "clip": meta["clip"],
                 "audio_duration": meta["audio_duration"],
                 "target_duration": meta["target_duration"],
+                "video_duration": meta["video_duration"],
+                "cut_seconds": meta["cut_seconds"],
+                "pad_seconds": meta["pad_seconds"],
                 "clip_reused": meta["clip_reused"],
             }
             for meta in metas
@@ -545,20 +632,31 @@ def _build(args) -> dict:
         recorded_by_id = {recorded.id: recorded for recorded in recordings}
         clip_findings: dict[str, list[dict]] = {}
         for meta in metas:
+            allow_freeze = demo.shots[meta["index"] - 1].allow_freeze
             found = check_video_quality(
                 meta["clip"],
                 meta["id"],
                 demo.quality,
                 narration_window=(demo.lead, demo.lead + meta["audio_duration"]),
+                allow_freeze=allow_freeze,
             )
             clip_findings[meta["id"]] = found
             for finding in found:
                 print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")
-        all_findings = [
-            finding
-            for recorded in recordings
-            for finding in getattr(recorded, "findings", [])
-        ] + [finding for meta in metas for finding in clip_findings[meta["id"]]]
+            for finding in check_white_screen(
+                meta["clip"], meta["id"], demo.quality, evidence_dir=evidence_dir
+            ):
+                print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")
+                clip_findings[meta["id"]].append(finding)
+        all_findings = (
+            [
+                finding
+                for recorded in recordings
+                for finding in getattr(recorded, "findings", [])
+            ]
+            + [finding for meta in metas for finding in clip_findings[meta["id"]]]
+            + _cut_pad_findings(metas)
+        )
         for findings in subtitle_findings.values():
             all_findings.extend(findings)
         if all_findings:
@@ -597,6 +695,9 @@ def _build(args) -> dict:
                     "audio_reused": item["reused"],
                     "audio_duration": item["audio"],
                     "target_duration": meta["target_duration"],
+                    "video_duration": meta["video_duration"],
+                    "cut_seconds": meta["cut_seconds"],
+                    "pad_seconds": meta["pad_seconds"],
                     "clip": meta["clip"],
                     "clip_reused": meta["clip_reused"],
                     "findings": shot_findings,
@@ -959,6 +1060,55 @@ def _build_all(args) -> dict:
     return aggregate
 
 
+def _verify(args) -> dict:
+    """F7：SRT↔YAML 核对 + 占位符检查 + 结构校验。"""
+    from .verify import verify_file
+
+    srt_path = Path(args.srt) if getattr(args, "srt", None) else None
+    result = verify_file(args.demo, context=args.context, srt_path=srt_path)
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    for finding in result["findings"]:
+        say(
+            f"[校验] {finding['severity']} {finding['code']} "
+            f"{finding['shot_id'] or '-'}: {finding['message']}"
+        )
+    say(f"[校验] {result['status']}（{len(result['findings'])} 项）")
+    result["exit_code"] = 0 if result["status"] == "ok" else 1
+    return result
+
+
+def _cards(args) -> dict:
+    """F9：图卡素材 lint / 静态服务。"""
+    if args.action == "lint":
+        issues = lint_cards(args.dir)
+        errors = [issue for issue in issues if issue["severity"] == "error"]
+        if not getattr(args, "json", False):
+            for issue in issues:
+                print(f"[素材] {issue['severity']} {issue['path']}: {issue['message']}")
+            print(f"[素材] {len(errors)} 个错误 / {len(issues) - len(errors)} 个警告")
+        result = {
+            "status": "ok" if not errors else "failed",
+            "dir": str(Path(args.dir).resolve()),
+            "issues": issues,
+        }
+        result["exit_code"] = 0 if not errors else 1
+        return result
+    with serve_cards(args.dir, port=args.port) as server:
+        print(f"[素材] 静态服务：{server['url']}（根目录 {Path(args.dir).resolve()}，Ctrl+C 退出）")
+        try:
+            while True:
+                import time
+
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            pass
+        return {
+            "status": "ok",
+            "dir": str(Path(args.dir).resolve()),
+            **server,
+        }
+
+
 def _record_screen(args) -> None:
     ensure_tool("ffmpeg", "winget install Gyan.FFmpeg")
     record_screen(Path(args.out), args.seconds, args.size, args.fps, args.monitor)
@@ -985,6 +1135,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("demo", help="demo.yaml 路径")
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
     p.set_defaults(func=_preflight)
+
+    p = sub.add_parser(
+        "verify",
+        parents=[common],
+        help="交付校验：SRT 与 YAML 旁白逐字核对、占位符解析与结构体检",
+    )
+    p.add_argument("demo", help="demo.yaml 路径")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.add_argument("--srt", default=None, help="待核对的 SRT 路径（省略时只做占位符与结构校验）")
+    p.set_defaults(func=_verify)
+
+    p = sub.add_parser("cards", parents=[common], help="图卡素材：静态服务或 lint")
+    p.add_argument("action", choices=["serve", "lint"], help="serve 启动静态服务；lint 检查素材完整性")
+    p.add_argument("dir", help="卡片根目录（demo.cards_dir）")
+    p.add_argument("--port", type=int, default=DEFAULT_CARDS_PORT, help=f"serve 端口，默认 {DEFAULT_CARDS_PORT}")
+    p.set_defaults(func=_cards)
 
     p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm；win32 平台为 mp4）")
     p.add_argument("demo", help="demo.yaml 路径")
