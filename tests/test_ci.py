@@ -68,7 +68,12 @@ class RepoCiTests(unittest.TestCase):
         self.assertTrue(any("scripts/ci.py" in command for command in commands))
         self.assertTrue(any("pip wheel" in command for command in commands))
         self.assertTrue(
-            any("autodemo.cli release" in command and "--no-write-changelog" in command for command in commands)
+            any(
+                "autodemo.cli release" in command
+                and "--no-write-changelog" in command
+                and "--version" in command
+                for command in commands
+            )
         )
         artifact_steps = [step for step in steps if "actions/upload-artifact" in step.get("uses", "")]
         self.assertEqual(len(artifact_steps), 1)

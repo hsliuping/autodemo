@@ -322,7 +322,7 @@ autodemo ci demo/a.yaml demo/b.yaml \
 ## 版本发布与文档归档（M11）
 
 ```bash
-autodemo release v0.1.0 --out-dir dist --since v0.9.0 --json
+autodemo release --version v0.1.0 --out-dir dist --since v0.9.0 --json
 # 或先更新项目版本号再归档：
 autodemo release v0.2.0 --update-version --out-dir dist --json
 ```

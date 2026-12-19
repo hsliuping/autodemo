@@ -49,9 +49,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
-            python -m autodemo.cli release "${{ github.ref_name }}" --out-dir dist --no-write-changelog --json
+            python -m autodemo.cli release --version "${{ github.ref_name }}" --out-dir dist --no-write-changelog --json
           elif [ -n "${{ github.event.inputs.version }}" ]; then
-            python -m autodemo.cli release "${{ github.event.inputs.version }}" --out-dir dist --no-write-changelog --json
+            python -m autodemo.cli release --version "${{ github.event.inputs.version }}" --out-dir dist --no-write-changelog --json
           else
             python -m autodemo.cli release --out-dir dist --no-write-changelog --json
           fi
