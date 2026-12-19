@@ -71,7 +71,11 @@ def collect_steps(*, python: bool = True, node: bool = True, smoke: bool = True)
     steps: list[dict] = []
     src_path = str(ROOT / "src")
     if python:
-        env = {"PYTHONPATH": src_path + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+        env = {
+            "PYTHONPATH": src_path + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
+        }
         steps.append(
             run_step(
                 "python-unittest",
@@ -109,7 +113,11 @@ def collect_steps(*, python: bool = True, node: bool = True, smoke: bool = True)
         else:
             steps.append(run_step("node-extension-tests", [node_bin, "--test", *test_files]))
     if smoke:
-        env = {"PYTHONPATH": src_path + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+        env = {
+            "PYTHONPATH": src_path + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
+        }
         steps.append(
             run_step(
                 "smoke-validate-example",
@@ -134,6 +142,9 @@ def build_report(steps: list[dict], *, started_at: str | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="autodemo 仓库自动化测试与 CI 报告")
     parser.add_argument("--report", default="ci-report.json", help="报告输出路径，默认 ci-report.json")
     parser.add_argument("--python-only", action="store_true", help="只跑 Python 测试")

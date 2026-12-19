@@ -18,7 +18,7 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError as exc:  # pragma: no cover - environment without optional dep
     raise SystemExit(
-        "未安装 MCP SDK，请先执行：pip install mcp>=1.0 "
+        "未安装 MCP SDK，请先执行：pip install \"mcp>=1.0,<2\" "
         "（或在 requirements 中加入 optional-dependencies.mcp）"
     ) from exc
 

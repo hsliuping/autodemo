@@ -24,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["ruff"]
-mcp = ["mcp>=1.0"]
+mcp = ["mcp>=1.0,<2"]
 desktop = [
     "pywinauto>=0.6.8",
     "pillow>=10.0",

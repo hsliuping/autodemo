@@ -1443,6 +1443,9 @@ class CacheAndRetryTests(unittest.TestCase):
             self.assertIsNone(read_meta(artifact))
 
     def test_produce_voice_reuses_by_cache_key(self) -> None:
+        import sys
+        import types
+
         from autodemo import cli
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1457,9 +1460,11 @@ class CacheAndRetryTests(unittest.TestCase):
                 Path(out).parent.mkdir(parents=True, exist_ok=True)
                 Path(out).write_bytes(b"mp3")
 
+            fake_tts = types.ModuleType("autodemo.tts")
+            fake_tts.synth = fake_synth
             with mock.patch("autodemo.cli.ensure_tool"), \
                     mock.patch("autodemo.cli.ffprobe_duration", return_value=1.5), \
-                    mock.patch("autodemo.tts.synth", side_effect=fake_synth):
+                    mock.patch.dict(sys.modules, {"autodemo.tts": fake_tts}):
                 first = cli._produce_voice(demo, audio_dir)
                 self.assertFalse(first[0]["reused"])
                 self.assertEqual(len(calls), 1)
@@ -2457,6 +2462,7 @@ class ComposeSpecAndBurnTests(unittest.TestCase):
 
             out_text = io.StringIO()
             with (
+                mock.patch.object(cli, "ensure_tool"),
                 mock.patch.object(cli, "build_shot_clip", side_effect=fake_build),
                 mock.patch.object(cli, "concat_clips", side_effect=fake_concat),
                 mock.patch.object(cli, "burn_subtitles", side_effect=fake_burn),
@@ -2475,8 +2481,8 @@ class ComposeSpecAndBurnTests(unittest.TestCase):
             self.assertEqual(code, 0)
             payload = json.loads(out_text.getvalue())
             self.assertEqual(payload["status"], "ok")
-            self.assertEqual(payload["srt"], str(out.with_suffix(".srt")))
-            self.assertEqual(payload["burned"], str(out.with_name("compose-demo-burned.mp4")))
+            self.assertEqual(payload["srt"], str(out.with_suffix(".srt").resolve()))
+            self.assertEqual(payload["burned"], str(out.with_name("compose-demo-burned.mp4").resolve()))
             self.assertEqual(payload["shots"][0]["clip_reused"], True)
             self.assertEqual(len(build_calls), 0)  # clips reused
             self.assertTrue(out.is_file())
@@ -2496,6 +2502,7 @@ class ComposeSpecAndBurnTests(unittest.TestCase):
             (audio_dir / "01-open.mp3").write_bytes(b"changed")
             out_text2 = io.StringIO()
             with (
+                mock.patch.object(cli, "ensure_tool"),
                 mock.patch.object(cli, "build_shot_clip", side_effect=fake_build),
                 mock.patch.object(cli, "concat_clips", side_effect=fake_concat),
                 mock.patch.object(cli, "burn_subtitles", side_effect=fake_burn),
@@ -3203,8 +3210,8 @@ class PackageAndDistributionTests(unittest.TestCase):
 
             archive = Path(payload["archive"])
             stage = Path(payload["package_dir"])
-            self.assertEqual(archive, out_dir / "sample-1.2.3.zip")
-            self.assertEqual(stage, out_dir / "sample-1.2.3")
+            self.assertEqual(archive, (out_dir / "sample-1.2.3.zip").resolve())
+            self.assertEqual(stage, (out_dir / "sample-1.2.3").resolve())
             self.assertEqual(payload["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
             self.assertEqual(payload["size"], archive.stat().st_size)
             self.assertEqual(payload["entrypoints"]["landing"], "index.html")
@@ -3412,8 +3419,8 @@ class PackageAndDistributionTests(unittest.TestCase):
             self.assertEqual(len(dist_payload["packages"]), 2)
             catalog_path = shared / "distribution.json"
             html_path = shared / "distribution.html"
-            self.assertEqual(dist_payload["catalog"], str(catalog_path))
-            self.assertEqual(dist_payload["html"], str(html_path))
+            self.assertEqual(dist_payload["catalog"], str(catalog_path.resolve()))
+            self.assertEqual(dist_payload["html"], str(html_path.resolve()))
             self.assertEqual(dist_payload["base_url"], "https://cdn.example.test/demos")
             catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
             self.assertEqual(catalog["kind"], "autodemo-distribution")
