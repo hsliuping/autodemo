@@ -66,8 +66,12 @@ QUALITY_KEYS = {
     "allow_blank_selectors",
     "black_frame_ratio",
     "min_black_duration",
+    "freeze_frame_ratio",
+    "min_freeze_duration",
     "silence_ratio",
     "min_silence_duration",
+    "audio_truncation_tolerance",
+    "min_subtitle_coverage",
 }
 
 
@@ -552,6 +556,16 @@ def load_demo(
             "demo.quality.min_black_duration",
             QualityConfig.min_black_duration,
         ),
+        freeze_frame_ratio=_as_unit_ratio(
+            quality_raw.get("freeze_frame_ratio"),
+            "demo.quality.freeze_frame_ratio",
+            QualityConfig.freeze_frame_ratio,
+        ),
+        min_freeze_duration=_as_non_negative_number(
+            quality_raw.get("min_freeze_duration"),
+            "demo.quality.min_freeze_duration",
+            QualityConfig.min_freeze_duration,
+        ),
         silence_ratio=_as_unit_ratio(
             quality_raw.get("silence_ratio"),
             "demo.quality.silence_ratio",
@@ -561,6 +575,16 @@ def load_demo(
             quality_raw.get("min_silence_duration"),
             "demo.quality.min_silence_duration",
             QualityConfig.min_silence_duration,
+        ),
+        audio_truncation_tolerance=_as_non_negative_number(
+            quality_raw.get("audio_truncation_tolerance"),
+            "demo.quality.audio_truncation_tolerance",
+            QualityConfig.audio_truncation_tolerance,
+        ),
+        min_subtitle_coverage=_as_unit_ratio(
+            quality_raw.get("min_subtitle_coverage"),
+            "demo.quality.min_subtitle_coverage",
+            QualityConfig.min_subtitle_coverage,
         ),
     )
 

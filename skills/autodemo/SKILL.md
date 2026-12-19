@@ -12,7 +12,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 
 - 用户要求根据 `demo.yaml` 生成演示视频（Web / Windows 桌面）。
 - 录制或构建失败，需要定位是选择器、超时、导航还是桌面窗口问题。
-- 需要排查成片质量问题：空白页（`BLANK_PAGE`）、黑帧（`BLACK_FRAME`）、静音（`SILENCE`）。
+- 需要排查成片质量问题：空白页（`BLANK_PAGE`）、黑帧（`BLACK_FRAME`）、冻结帧（`FREEZE_FRAME`）、静音（`SILENCE`）、音频缺失/截断（`AUDIO_MISSING`/`AUDIO_TRUNCATED`）、字幕缺失/覆盖不足（`SUBTITLE_MISSING`/`SUBTITLE_COVERAGE`）、控制台与网络错误（`CONSOLE_ERROR`/`NETWORK_ERROR`）。
 - 需要增量重跑：只重录失败镜头、复用其余素材（缓存键 + `--retry-failed`）。
 
 ## 接入方式
@@ -46,8 +46,9 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
    - 质量告警 → `diagnose_quality_findings` 按 `code` 分组，查看 `suggested_action` 与证据路径。
 5. **改 YAML（由 Agent 完成）**：服务本身不写 YAML。
    - 选择器类：按证据修正 `click/fill/wait_for` 的目标或补 `wait_for`。
-   - 合法空状态被误报 `BLANK_PAGE`：在 `demo.quality.allow_blank_selectors` 声明承载内容的选择器。
-   - 阈值过严/过松：调整 `demo.quality`（`min_text_length`、`black_frame_ratio`、`silence_ratio` 等）。
+   - 合法空状态被误报 `BLANK_PAGE`：在 `demo.quality.allow_blank_selectors` 声明承载内容的选择器（已带图形/图表的页面会按 `blank_pixel_stddev` 自动豁免）。
+   - 静态讲解页误报 `FREEZE_FRAME`：提高 `demo.quality.freeze_frame_ratio` 或 `min_freeze_duration`。
+   - 阈值过严/过松：调整 `demo.quality`（`min_text_length`、`black_frame_ratio`、`silence_ratio`、`min_subtitle_coverage`、`audio_truncation_tolerance` 等）。
 6. **重跑**：
    - 只重跑失败镜头：`rerun_failed_shots`（CLI：`autodemo build demo.yaml --retry-failed`）。
    - 全量构建：`run_build`（CLI：`autodemo build demo.yaml --work build_demo --burn`）。

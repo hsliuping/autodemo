@@ -54,7 +54,7 @@
 | FR-8 | 物理屏幕录制兜底：DXGI 桌面复制优先（ffmpeg ddagrab），回退 gdigrab | ✅ 已实现 |
 | FR-9 | **AI 驱动协议**：资料清单 → YAML 生成规则 → 构建 → 校验 → 审片交接，见执行手册 | ⏳ 执行手册已写，待 AI 执行 |
 | FR-10 | **Windows 桌面应用支持**：`platform: web\|win32`（默认 web）；win32 用 UIA（pywinauto）确定性定位控件，自绘应用回退 OCR 文字锚点（rapidocr/pytesseract）与 OpenCV 模板匹配；桌面动作集 win_launch/win_activate/win_click/win_settext/win_type/win_hotkey/win_wait/win_wait_text/win_wait_image/win_scroll/win_screenshot；透明置顶点击穿透覆盖层绘制光标光环与点击波纹；失败时保存错误截图与可见窗口清单；Computer Use 视觉模型只离线用于编写 YAML，不进入运行时/重放路径；复用配音/字幕/合成与 `record-screen` 捕获 | ✅ 已实现（OCR 引擎为可选依赖，未安装时仅 `win_wait_text` 类动作报友好错误） |
-| FR-11 | **Agent/IDE 集成与录制质检（规划中）**：稳定 JSON CLI、统一报告与证据包；空白页/黑帧/冻结帧/静音/音频截断/字幕缺失/Web 控制台与网络错误/桌面窗口缺失等确定性 findings；`failure-context` 修复上下文；按镜头重跑；受控 MCP Server/Agent Skill；VS Code 兼容薄扩展（镜头树、证据预览、diff 审查、重试） | 📋 已确定为 v0.2–v0.3 优先方向，待拆解实现 |
+| FR-11 | **Agent/IDE 集成与录制质检**：稳定 JSON CLI、统一报告与证据包；空白页/黑帧/冻结帧/静音/音频缺失与截断/字幕缺失与覆盖/Web 控制台与网络错误等确定性 findings；`failure-context` 修复上下文；按镜头重跑；受控 MCP Server/Agent Skill；VS Code 兼容薄扩展（镜头树、证据预览、diff 审查、重试） | ✅ M1–M5 已实现；桌面窗口缺失当前通过 DESKTOP/TIMEOUT 错误与窗口列表证据呈现 |
 
 ## 5. 质量需求
 

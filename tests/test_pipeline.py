@@ -1135,6 +1135,8 @@ class QualityCheckTests(unittest.TestCase):
                 "demo:\n  name: qc-demo\n  base_url: http://example.test\n"
                 "  quality:\n    min_text_length: 5\n    allow_blank_selectors: ['#data']\n"
                 "    black_frame_ratio: 0.1\n    silence_ratio: 0.8\n"
+                "    freeze_frame_ratio: 0.6\n    min_freeze_duration: 3\n"
+                "    audio_truncation_tolerance: 0.8\n    min_subtitle_coverage: 0.95\n"
                 "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
                 encoding="utf-8",
             )
@@ -1143,6 +1145,10 @@ class QualityCheckTests(unittest.TestCase):
             self.assertEqual(demo.quality.allow_blank_selectors, ["#data"])
             self.assertEqual(demo.quality.black_frame_ratio, 0.1)
             self.assertEqual(demo.quality.silence_ratio, 0.8)
+            self.assertEqual(demo.quality.freeze_frame_ratio, 0.6)
+            self.assertEqual(demo.quality.min_freeze_duration, 3)
+            self.assertEqual(demo.quality.audio_truncation_tolerance, 0.8)
+            self.assertEqual(demo.quality.min_subtitle_coverage, 0.95)
 
             bad = Path(tmp) / "bad.yaml"
             bad.write_text(
@@ -1230,6 +1236,100 @@ class QualityCheckTests(unittest.TestCase):
                 narration_window=(0.5, 7.0),
             )
         self.assertEqual(findings, [])
+
+    def test_blank_page_with_visual_content_is_exempt(self) -> None:
+        import io as _io
+
+        from PIL import Image, ImageDraw
+
+        from autodemo.qc import QualityConfig, check_blank_page
+
+        image = Image.new("L", (40, 40), 255)
+        ImageDraw.Draw(image).rectangle((0, 0, 20, 40), fill=0)
+        buffer = _io.BytesIO()
+        image.save(buffer, format="PNG")
+        page = _FakeQCPage(text="")
+        page.screenshot = lambda **_kwargs: buffer.getvalue()  # type: ignore[method-assign]
+
+        self.assertEqual(check_blank_page(page, "one", QualityConfig()), [])
+
+    def test_freeze_frame_detected_as_warning(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        stderr = (
+            "[freezedetect @ 0x1] freeze_start: 1\n"
+            "[freezedetect @ 0x1] freeze_end: 7 | freeze_duration: 6\n"
+        )
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": False}), \
+                self._fake_ffmpeg(stderr):
+            findings = check_video_quality(Path("clip.mp4"), "one", QualityConfig())
+        self.assertEqual([f["code"] for f in findings], ["FREEZE_FRAME"])
+        self.assertEqual(findings[0]["severity"], "warning")
+
+    def test_missing_audio_detected_in_narration_window(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": False}), \
+                self._fake_ffmpeg(""):
+            findings = check_video_quality(
+                Path("clip.mp4"), "one", QualityConfig(), narration_window=(0.5, 2.5)
+            )
+        self.assertEqual([f["code"] for f in findings], ["AUDIO_MISSING"])
+
+    def test_audio_truncated_when_clip_shorter_than_narration_window(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=1.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": True}), \
+                self._fake_ffmpeg(""):
+            findings = check_video_quality(
+                Path("clip.mp4"), "one", QualityConfig(), narration_window=(0.5, 3.0)
+            )
+        self.assertEqual([f["code"] for f in findings], ["AUDIO_TRUNCATED"])
+
+    def test_subtitle_missing_and_coverage(self) -> None:
+        from autodemo.qc import QualityConfig, check_subtitles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srt = Path(tmp) / "demo.srt"
+            missing = check_subtitles(srt, "one", "第一句话。第二句话。", QualityConfig())
+            self.assertEqual([f["code"] for f in missing], ["SUBTITLE_MISSING"])
+
+            partial = Path(tmp) / "partial.srt"
+            partial.write_text(
+                "1\n00:00:00,000 --> 00:00:02,000\n第一句话。\n", encoding="utf-8"
+            )
+            findings = check_subtitles(partial, "one", "第一句话。第二句话。", QualityConfig())
+            self.assertEqual([f["code"] for f in findings], ["SUBTITLE_COVERAGE"])
+
+            full = Path(tmp) / "full.srt"
+            full.write_text(
+                "1\n00:00:00,000 --> 00:00:02,000\n第一句话。\n\n"
+                "2\n00:00:02,000 --> 00:00:04,000\n第二句话。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_subtitles(full, "one", "第一句话。第二句话。", QualityConfig()), []
+            )
+
+    def test_page_diagnostics_turned_into_findings(self) -> None:
+        from autodemo.qc import check_page_diagnostics
+
+        diag = {
+            "console": [{"type": "error", "text": "TypeError: x is undefined"}],
+            "pageerror": [],
+            "failed_requests": [{"url": "http://example.test/api/a", "status": 500}],
+            "request_failed": [{"url": "http://example.test/api/b", "failure": "net::ERR_FAILED"}],
+        }
+        findings = check_page_diagnostics(diag, "one", evidence=["e/console.log"])
+        self.assertEqual([f["code"] for f in findings], ["CONSOLE_ERROR", "NETWORK_ERROR"])
+        self.assertEqual(findings[0]["severity"], "warning")
+        self.assertIn("TypeError", findings[0]["message"])
+        self.assertIn("500", findings[1]["message"])
+        self.assertIn("ERR_FAILED", findings[1]["message"])
+        self.assertEqual(findings[0]["evidence"], ["e/console.log"])
 
     def test_record_output_aggregates_findings_from_shots(self) -> None:
         import contextlib

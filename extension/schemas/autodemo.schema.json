@@ -72,7 +72,7 @@
         "subtitle_max_chars": { "type": "integer", "minimum": 1, "default": 20 },
         "quality": {
           "type": "object",
-          "description": "质检阈值（空白页/黑帧/静音）。",
+          "description": "质检阈值（空白页/黑帧/冻结帧/音频/字幕）。",
           "additionalProperties": false,
           "properties": {
             "min_text_length": { "type": "integer", "minimum": 1, "default": 20 },
@@ -83,8 +83,12 @@
             },
             "black_frame_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.02 },
             "min_black_duration": { "type": "number", "minimum": 0, "default": 0.5 },
+            "freeze_frame_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.5 },
+            "min_freeze_duration": { "type": "number", "minimum": 0, "default": 2.0 },
             "silence_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.5 },
-            "min_silence_duration": { "type": "number", "minimum": 0, "default": 1.0 }
+            "min_silence_duration": { "type": "number", "minimum": 0, "default": 1.0 },
+            "audio_truncation_tolerance": { "type": "number", "minimum": 0, "default": 0.5 },
+            "min_subtitle_coverage": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.9 }
           }
         }
       }

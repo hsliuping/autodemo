@@ -15,7 +15,7 @@ from . import __version__
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, concat_clips
-from .qc import check_video_quality
+from .qc import check_subtitles, check_video_quality
 from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
 from .screen import record_screen
@@ -441,6 +441,13 @@ def _build(args) -> dict:
         _srt(demo, items, srt_path)
         metas = _compose_paths(demo, shots_dir, audio_dir, work, out)
 
+        subtitle_findings: dict[str, list[dict]] = {}
+        for shot in demo.shots:
+            found = check_subtitles(srt_path, shot.id, shot.narration, demo.quality)
+            subtitle_findings[shot.id] = found
+            for finding in found:
+                print(f"[质检] 镜头 {shot.id}: {finding['code']} - {finding['message']}")
+
         recorded_by_id = {recorded.id: recorded for recorded in recordings}
         clip_findings: dict[str, list[dict]] = {}
         for meta in metas:
@@ -448,7 +455,7 @@ def _build(args) -> dict:
                 meta["clip"],
                 meta["id"],
                 demo.quality,
-                narration_window=(demo.lead, meta["audio_duration"]),
+                narration_window=(demo.lead, demo.lead + meta["audio_duration"]),
             )
             clip_findings[meta["id"]] = found
             for finding in found:
@@ -458,6 +465,8 @@ def _build(args) -> dict:
             for recorded in recordings
             for finding in getattr(recorded, "findings", [])
         ] + [finding for meta in metas for finding in clip_findings[meta["id"]]]
+        for findings in subtitle_findings.values():
+            all_findings.extend(findings)
         if all_findings:
             print(f"[质检] 共发现 {len(all_findings)} 个问题，详见报告 findings")
 
@@ -479,8 +488,10 @@ def _build(args) -> dict:
             item = item_by_id[recorded.id]
             meta = meta_by_id[recorded.id]
             recorded_items = recorded_by_id.get(recorded.id)
-            shot_findings = list(getattr(recorded_items, "findings", []) or []) + clip_findings.get(
-                recorded.id, []
+            shot_findings = (
+                list(getattr(recorded_items, "findings", []) or [])
+                + clip_findings.get(recorded.id, [])
+                + subtitle_findings.get(recorded.id, [])
             )
             shots_report.append(
                 {

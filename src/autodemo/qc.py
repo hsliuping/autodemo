@@ -6,20 +6,31 @@ import io
 import re
 import subprocess
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .av import ffmpeg_bin, ffprobe_duration, probe_media
 
 BLANK_PAGE = "BLANK_PAGE"
 BLACK_FRAME = "BLACK_FRAME"
+FREEZE_FRAME = "FREEZE_FRAME"
 SILENCE = "SILENCE"
+AUDIO_MISSING = "AUDIO_MISSING"
+AUDIO_TRUNCATED = "AUDIO_TRUNCATED"
+SUBTITLE_MISSING = "SUBTITLE_MISSING"
+SUBTITLE_COVERAGE = "SUBTITLE_COVERAGE"
+CONSOLE_ERROR = "CONSOLE_ERROR"
+NETWORK_ERROR = "NETWORK_ERROR"
 
 _BODY_TEXT_JS = "() => document.body ? document.body.innerText.trim() : ''"
 _SELECTOR_TEXT_JS = "el => (el.innerText || el.textContent || '').trim()"
 _BLACK_RE = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)")
+_FREEZE_START_RE = re.compile(r"freeze_start:\s*([\d.]+)")
+_FREEZE_END_RE = re.compile(r"freeze_end:\s*([\d.]+)")
 _SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
 _SILENCE_END_RE = re.compile(r"silence_end:\s*([\d.]+)")
 _SILENCE_DURATION_RE = re.compile(r"silence_duration:\s*([\d.]+)")
+_SRT_TIME_RE = re.compile(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->")
 
 
 @dataclass
@@ -29,8 +40,12 @@ class QualityConfig:
     allow_blank_selectors: list[str] = field(default_factory=list)
     black_frame_ratio: float = 0.02
     min_black_duration: float = 0.5
+    freeze_frame_ratio: float = 0.5
+    min_freeze_duration: float = 2.0
     silence_ratio: float = 0.5
     min_silence_duration: float = 1.0
+    audio_truncation_tolerance: float = 0.5
+    min_subtitle_coverage: float = 0.9
 
 
 def make_finding(
@@ -103,9 +118,13 @@ def check_blank_page(
     ):
         return findings
 
+    stddev = _screenshot_stddev(page)
+    if stddev is not None and stddev >= config.blank_pixel_stddev:
+        # 文本很少但画面有明显图形/色彩变化（图表、图片页等），不视为空白页。
+        return findings
+
     detail = f"页面可见文本长度 {len(text)} 低于阈值 {config.min_text_length}"
     evidence_paths: list[str] = []
-    stddev = _screenshot_stddev(page)
     if stddev is not None:
         detail += f"；截图灰度标准差 {stddev:.1f} 低于 {config.blank_pixel_stddev}"
         if evidence_dir is not None:
@@ -135,8 +154,12 @@ def check_blank_page(
 
 def _analyze_media(
     video: Path, config: QualityConfig
-) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-    """Return (black segments, silence segments) detected by ffmpeg."""
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]], list[tuple[float, float]]]:
+    """Return (black segments, silence segments, freeze segments) detected by ffmpeg."""
+    video_filter = (
+        f"blackdetect=d={config.min_black_duration:g},"
+        f"freezedetect=n=-60dB:d={config.min_freeze_duration:g}"
+    )
     proc = subprocess.run(
         [
             ffmpeg_bin(),
@@ -145,7 +168,7 @@ def _analyze_media(
             "-i",
             str(video),
             "-vf",
-            f"blackdetect=d={config.min_black_duration:g}",
+            video_filter,
             "-af",
             f"silencedetect=noise=-60dB:d={config.min_silence_duration:g}",
             "-f",
@@ -165,7 +188,19 @@ def _analyze_media(
     for i, start in enumerate(starts):
         end = ends[i] if i < len(ends) else start + (durations[i] if i < len(durations) else 0.0)
         silences.append((start, max(end, start)))
-    return blacks, silences
+
+    freeze_starts = [float(v) for v in _FREEZE_START_RE.findall(stderr)]
+    freeze_ends = [float(v) for v in _FREEZE_END_RE.findall(stderr)]
+    freezes: list[tuple[float, float]] = []
+    for i, start in enumerate(freeze_starts):
+        end = freeze_ends[i] if i < len(freeze_ends) else None
+        if end is None:
+            try:
+                end = ffprobe_duration(video)
+            except Exception:
+                end = start
+        freezes.append((start, max(end, start)))
+    return blacks, silences, freezes
 
 
 def check_video_quality(
@@ -175,7 +210,7 @@ def check_video_quality(
     *,
     narration_window: tuple[float, float] | None = None,
 ) -> list[dict]:
-    """Detect black frames and narration-window silence in a composed clip."""
+    """Detect black frames, frozen video, missing/truncated audio and silence."""
     video = Path(video)
     findings: list[dict] = []
     try:
@@ -185,7 +220,7 @@ def check_video_quality(
     if duration <= 0:
         return findings
 
-    blacks, silences = _analyze_media(video, config)
+    blacks, silences, freezes = _analyze_media(video, config)
 
     if blacks:
         black_time = sum(end - start for start, end in blacks)
@@ -201,13 +236,54 @@ def check_video_quality(
                 )
             )
 
-    if not silences:
-        return findings
+    if freezes:
+        freeze_time = sum(end - start for start, end in freezes)
+        ratio = freeze_time / duration
+        if ratio >= config.freeze_frame_ratio:
+            spans = ", ".join(f"{s:.1f}-{e:.1f}s" for s, e in freezes[:5])
+            findings.append(
+                make_finding(
+                    FREEZE_FRAME,
+                    shot_id,
+                    f"成片存在长时间静止画面：占比 {ratio:.0%}（{freeze_time:.1f}s / {duration:.1f}s），冻结区间 {spans}",
+                    severity="warning",
+                    retryable=False,
+                    suggested_action=(
+                        "确认页面是否卡住或长时间未变化；静态讲解页可提高 "
+                        "demo.quality.freeze_frame_ratio 或 min_freeze_duration"
+                    ),
+                )
+            )
+
     try:
-        has_audio = bool(probe_media(video).get("has_audio"))
+        media = probe_media(video)
     except Exception:
-        has_audio = True
-    if not has_audio:
+        media = {}
+    has_audio = media.get("has_audio")
+
+    if narration_window is not None:
+        lo, hi = narration_window
+        if hi - lo > config.audio_truncation_tolerance:
+            if has_audio is False:
+                findings.append(
+                    make_finding(
+                        AUDIO_MISSING,
+                        shot_id,
+                        f"成片缺少音轨，旁白窗口 {lo:.1f}-{hi:.1f}s 无配音",
+                        suggested_action="检查 TTS 配音是否生成成功，重新执行 voice 或 build --force",
+                    )
+                )
+            elif duration + config.audio_truncation_tolerance < hi:
+                findings.append(
+                    make_finding(
+                        AUDIO_TRUNCATED,
+                        shot_id,
+                        f"成片时长 {duration:.1f}s 短于旁白窗口结束点 {hi:.1f}s，音频可能被截断",
+                        suggested_action="检查配音文件时长与合成目标时长，必要时重新配音并重跑该镜头",
+                    )
+                )
+
+    if not silences or has_audio is False:
         return findings
 
     if narration_window is not None:
@@ -229,6 +305,126 @@ def check_video_quality(
                 shot_id,
                 f"旁白窗口内静音占比 {ratio:.0%}（{silent:.1f}s / {window:.1f}s），静音区间 {spans}",
                 suggested_action="检查 TTS 配音是否生成成功、音频是否被截断，必要时 --force 重新配音",
+            )
+        )
+    return findings
+
+
+def _normalize_text(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum()).lower()
+
+
+def _srt_cues_text(srt_path: Path) -> str:
+    lines: list[str] = []
+    for line in srt_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.isdigit() or _SRT_TIME_RE.search(stripped):
+            continue
+        lines.append(stripped)
+    return " ".join(lines)
+
+
+def check_subtitles(
+    srt_path: str | Path,
+    shot_id: str,
+    narration: str,
+    config: QualityConfig,
+    *,
+    evidence: list[str] | None = None,
+) -> list[dict]:
+    """Check that SRT exists, has cues, and covers the shot narration text."""
+    srt = Path(srt_path)
+    evidence_paths = [str(srt)] if srt.is_file() and evidence is None else list(evidence or [])
+    if not srt.is_file():
+        return [
+            make_finding(
+                SUBTITLE_MISSING,
+                shot_id,
+                f"字幕文件不存在：{srt}",
+                evidence=evidence_paths,
+                suggested_action="检查配音与字幕后处理是否执行成功，重新运行 build",
+            )
+        ]
+    cues_text = _normalize_text(_srt_cues_text(srt))
+    if not cues_text:
+        return [
+            make_finding(
+                SUBTITLE_MISSING,
+                shot_id,
+                f"字幕文件没有任何字幕条目：{srt}",
+                evidence=evidence_paths,
+                suggested_action="检查 narrations 是否为空以及字幕切分逻辑，重新运行 build",
+            )
+        ]
+
+    needle = _normalize_text(narration)
+    if not needle:
+        return []
+    matcher = SequenceMatcher(None, needle, cues_text, autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    coverage = matched / len(needle)
+    if coverage < config.min_subtitle_coverage:
+        return [
+            make_finding(
+                SUBTITLE_COVERAGE,
+                shot_id,
+                f"旁白文本在字幕中覆盖率 {coverage:.0%}，低于阈值 {config.min_subtitle_coverage:.0%}",
+                evidence=evidence_paths,
+                suggested_action="检查该镜头旁白是否被字幕切分遗漏，重新运行 build 生成 SRT",
+            )
+        ]
+    return []
+
+
+def check_page_diagnostics(
+    diag: dict,
+    shot_id: str,
+    *,
+    evidence: list[str] | None = None,
+) -> list[dict]:
+    """Turn collected browser console/page errors and failed requests into findings."""
+    findings: list[dict] = []
+    evidence_paths = [str(item) for item in (evidence or [])]
+
+    console_errors = [
+        item
+        for item in diag.get("console", [])
+        if str(item.get("type", "")).lower() in {"error", "assert"}
+    ]
+    page_errors = [str(item) for item in diag.get("pageerror", [])]
+    if console_errors or page_errors:
+        samples = [str(item.get("text", "")) for item in console_errors[:3]]
+        samples.extend(page_errors[:3])
+        samples = [sample for sample in samples if sample]
+        findings.append(
+            make_finding(
+                CONSOLE_ERROR,
+                shot_id,
+                f"页面出现控制台错误/未捕获异常：{'; '.join(samples)[:300]}",
+                severity="warning",
+                retryable=False,
+                evidence=evidence_paths,
+                suggested_action="查看证据 console.log；若为第三方脚本噪音可忽略，否则修复页面错误后重录该镜头",
+            )
+        )
+
+    failed = list(diag.get("failed_requests", [])) + list(diag.get("request_failed", []))
+    if failed:
+        samples = []
+        for item in failed[:3]:
+            if "status" in item:
+                samples.append(f"{item.get('status')} {item.get('url', '')}")
+            else:
+                samples.append(f"{item.get('failure', 'request failed')} {item.get('url', '')}")
+        findings.append(
+            make_finding(
+                NETWORK_ERROR,
+                shot_id,
+                f"页面有失败的网络请求：{'; '.join(samples)[:300]}",
+                severity="warning",
+                retryable=False,
+                evidence=evidence_paths,
+                suggested_action="查看证据 network.json；确认接口是否可用，必要时修复环境或 mock 后重录",
             )
         )
     return findings

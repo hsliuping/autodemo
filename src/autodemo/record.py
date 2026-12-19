@@ -14,7 +14,7 @@ from playwright.sync_api import Page, sync_playwright
 
 from .av import ensure_tool, ffmpeg, ffprobe_duration
 from .cache import artifact_key, browser_version, is_reusable, mark_reused, write_meta
-from .qc import check_blank_page
+from .qc import check_blank_page, check_page_diagnostics
 from .schema import SUPPORTED_ACTIONS, Demo, Shot
 
 
@@ -214,8 +214,13 @@ def _action_target(action: str, step: dict) -> str:
 
 
 def _install_diagnostics(page: Page) -> dict:
-    """Collect console, page errors and failed responses for Agent evidence."""
-    diag: dict = {"console": [], "pageerror": [], "failed_requests": []}
+    """Collect console, page errors and failed requests for Agent evidence."""
+    diag: dict = {
+        "console": [],
+        "pageerror": [],
+        "failed_requests": [],
+        "request_failed": [],
+    }
 
     def on_console(message) -> None:
         try:
@@ -236,13 +241,34 @@ def _install_diagnostics(page: Page) -> dict:
         except Exception:
             pass
 
+    def on_requestfailed(request) -> None:
+        try:
+            diag["request_failed"].append(
+                {"url": request.url, "failure": str(request.failure or "request failed")}
+            )
+        except Exception:
+            pass
+
     try:
         page.on("console", on_console)
         page.on("pageerror", on_pageerror)
         page.on("response", on_response)
+        page.on("requestfailed", on_requestfailed)
     except Exception:
         pass
     return diag
+
+
+def _diag_mark(diag: dict) -> dict[str, int]:
+    return {key: len(values) for key, values in diag.items() if isinstance(values, list)}
+
+
+def _diag_slice(diag: dict, mark: dict[str, int]) -> dict[str, list]:
+    return {
+        key: values[mark.get(key, 0):]
+        for key, values in diag.items()
+        if isinstance(values, list)
+    }
 
 
 def _write_diagnostics(evidence: Path, diag: dict) -> None:
@@ -250,8 +276,9 @@ def _write_diagnostics(evidence: Path, diag: dict) -> None:
     lines = [f"[{item.get('type', '')}] {item.get('text', '')}" for item in diag.get("console", [])]
     lines.extend(f"[pageerror] {message}" for message in diag.get("pageerror", []))
     (evidence / "console.log").write_text("\n".join(lines), encoding="utf-8")
+    network = list(diag.get("failed_requests", [])) + list(diag.get("request_failed", []))
     (evidence / "network.json").write_text(
-        json.dumps(diag.get("failed_requests", []), ensure_ascii=False, indent=2),
+        json.dumps(network, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -505,6 +532,7 @@ def record_shots(
                         suffix = "（承接上一镜，连续录制）" if shot.continuation else ""
                         print(f"[录制] {idx}/{len(demo.shots)} {shot.id}{suffix}")
                         t_start = time.monotonic() - t0
+                        diag_before = _diag_mark(diag)
                         run_steps(page, shot.steps, demo.base_url, shot_id=shot.id)
                         bounds.append((idx, t_start))
                         recorded = artifacts[idx - 1]
@@ -514,6 +542,20 @@ def record_shots(
                             demo.quality,
                             evidence_dir=evidence_root / shot.id,
                         )
+                        diag_shot = _diag_slice(diag, diag_before)
+                        if any(diag_shot.values()):
+                            shot_evidence = evidence_root / shot.id
+                            try:
+                                _write_diagnostics(shot_evidence, diag_shot)
+                                evidence_files = [
+                                    str(shot_evidence / "console.log"),
+                                    str(shot_evidence / "network.json"),
+                                ]
+                            except Exception:
+                                evidence_files = []
+                            recorded.findings.extend(
+                                check_page_diagnostics(diag_shot, shot.id, evidence=evidence_files)
+                            )
                         if recorded.findings:
                             for finding in recorded.findings:
                                 print(
