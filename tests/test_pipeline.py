@@ -2891,7 +2891,7 @@ class ComponentAndPreflightTests(unittest.TestCase):
                     failed = {(check["kind"], check["target"]): check for check in result["failed"]}
                     self.assertEqual(len(failed), 5)
                     self.assertEqual(failed[("env", "COMP_PRE_MISSING")]["detail"], "未设置或为空")
-                    self.assertEqual(failed[("file", str(root / "missing.txt"))]["detail"], "文件不存在")
+                    self.assertEqual(failed[("file", str((root / "missing.txt").resolve()))]["detail"], "文件不存在")
                     self.assertIn("连接失败", failed[("tcp", f"127.0.0.1:{closed_port}")]["detail"])
                     self.assertIn(
                         "未包含 'ok'",

@@ -30,7 +30,8 @@ function classifyEvidencePath(filePath) {
 
 function resolveMaybeRelative(filePath, baseDir) {
   if (!filePath) return "";
-  if (path.isAbsolute(filePath) || !baseDir) return filePath;
+  const isWindowsAbsolute = /^[A-Za-z]:[\\/]/.test(filePath);
+  if (path.isAbsolute(filePath) || isWindowsAbsolute || !baseDir) return filePath;
   return path.resolve(baseDir, filePath);
 }
 
