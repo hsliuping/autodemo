@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, sync_playwright
 
+from .av import ensure_tool, ffmpeg, ffprobe_duration
 from .cache import artifact_key, browser_version, is_reusable, mark_reused, write_meta
 from .qc import check_blank_page
 from .schema import SUPPORTED_ACTIONS, Demo, Shot
@@ -331,6 +332,44 @@ def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000
             ) from exc
 
 
+def _split_continuous_clip(
+    raw: Path,
+    dest: Path,
+    start: float,
+    end: float | None,
+    total: float | None,
+) -> None:
+    """Cut one shot out of a continuous recording, re-encoding for frame accuracy."""
+    start = max(start, 0.0)
+    if total is not None:
+        if start >= total - 0.05:
+            start = max(total - 0.05, 0.0)
+        if end is not None:
+            end = min(end, total)
+    if end is not None and end <= start + 0.05:
+        end = start + 0.05
+    if dest.exists():
+        dest.unlink()
+    args: list[str] = ["-ss", f"{start:.3f}", "-i", str(raw)]
+    if end is not None:
+        args += ["-t", f"{end - start:.3f}"]
+    args += [
+        "-an",
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-b:v",
+        "0",
+        "-crf",
+        "24",
+        str(dest),
+    ]
+    ffmpeg(args)
+
+
 def record_shots(
     demo: Demo,
     out_dir: str | Path,
@@ -343,6 +382,10 @@ def record_shots(
     Cookies persist inside the context, so a login setup applies to all shots.
     Existing recordings are reused unless they are explicitly selected or
     ``force=True`` is used without an ``only`` filter.
+
+    Shots marked ``continuation: true`` are recorded in the same page and the
+    same continuous video as the previous shot, then cut apart afterwards;
+    the page state and view are carried over so the cut is seamless.
     """
     if demo.platform == "win32":
         from .desktop import record_desktop_shots
@@ -365,12 +408,14 @@ def record_shots(
             raise ValueError(f"--only 包含 YAML 中不存在的镜头 id: {', '.join(unknown)}")
 
     artifacts: list[RecordedShot] = []
-    pending: list[tuple[int, Shot, Path, dict]] = []
+    decisions: dict[int, bool] = {}
+    keys: dict[int, dict] = {}
     pv_version = browser_version()
 
     for idx, shot in enumerate(demo.shots, 1):
         dest = out / f"{idx:02d}-{shot.id}.webm"
         key = artifact_key(demo, shot, browser_version=pv_version)
+        keys[idx] = key
         selected = only_set is not None and shot.id in only_set
         if selected or (only_set is None and force):
             should_record = True
@@ -379,14 +424,24 @@ def record_shots(
             if not should_record:
                 mark_reused(dest, key)
 
+        decisions[idx] = should_record
         artifacts.append(RecordedShot(index=idx, id=shot.id, path=dest, reused=not should_record))
-        if should_record:
-            pending.append((idx, shot, dest, key))
 
-    if not pending:
+    runs: list[list[int]] = []
+    for idx, shot in enumerate(demo.shots, 1):
+        if idx == 1 or not shot.continuation:
+            runs.append([idx])
+        else:
+            runs[-1].append(idx)
+    pending_runs = [run for run in runs if any(decisions[idx] for idx in run)]
+
+    if not pending_runs:
         print("[录制] 所有镜头素材均已存在，跳过浏览器录制")
         shutil.rmtree(tmp, ignore_errors=True)
         return artifacts
+
+    if any(len(run) > 1 for run in pending_runs):
+        ensure_tool("ffmpeg", "连续镜头分镜需要")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=demo.headless, args=demo.browser_args)
@@ -431,39 +486,80 @@ def record_shots(
                     setup_page.close()
                     setup_page = None
 
-            for idx, shot, dest, key in pending:
-                print(f"[录制] {idx}/{len(demo.shots)} {shot.id}")
-                shot_ctx = new_context() if shot.fresh_context else ctx
+            for run in pending_runs:
+                first_idx = run[0]
+                first_shot = demo.shots[first_idx - 1]
+                shot_ctx = new_context() if first_shot.fresh_context else ctx
                 page = shot_ctx.new_page()
                 diag = _install_diagnostics(page)
                 video = page.video
+                t0 = time.monotonic()
+                bounds: list[tuple[int, float]] = []
+                active_idx = first_idx
                 try:
-                    run_steps(page, shot.steps, demo.base_url, shot_id=shot.id)
-                    recorded = artifacts[idx - 1]
-                    recorded.findings = check_blank_page(
-                        page,
-                        shot.id,
-                        demo.quality,
-                        evidence_dir=evidence_root / shot.id,
-                    )
-                    if recorded.findings:
-                        for finding in recorded.findings:
-                            print(f"[质检] 镜头 {shot.id}: {finding['code']} - {finding['message']}")
+                    for idx in run:
+                        active_idx = idx
+                        shot = demo.shots[idx - 1]
+                        if not decisions[idx]:
+                            artifacts[idx - 1].reused = False
+                        suffix = "（承接上一镜，连续录制）" if shot.continuation else ""
+                        print(f"[录制] {idx}/{len(demo.shots)} {shot.id}{suffix}")
+                        t_start = time.monotonic() - t0
+                        run_steps(page, shot.steps, demo.base_url, shot_id=shot.id)
+                        bounds.append((idx, t_start))
+                        recorded = artifacts[idx - 1]
+                        recorded.findings = check_blank_page(
+                            page,
+                            shot.id,
+                            demo.quality,
+                            evidence_dir=evidence_root / shot.id,
+                        )
+                        if recorded.findings:
+                            for finding in recorded.findings:
+                                print(
+                                    f"[质检] 镜头 {shot.id}: {finding['code']} - {finding['message']}"
+                                )
                     page.close()
                     raw = video.path()
-                    if dest.exists():
-                        dest.unlink()
-                    shutil.move(raw, dest)
-                    if not dest.exists():
+                    if not raw.exists():
+                        failed_shot = demo.shots[bounds[-1][0] - 1]
                         raise ShotRecordError(
-                            shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"
+                            failed_shot.id, f"镜头 {failed_shot.id} 录制完成但未生成视频文件"
                         )
-                    write_meta(dest, key)
+                    if len(bounds) == 1:
+                        idx = bounds[0][0]
+                        shot = demo.shots[idx - 1]
+                        dest = artifacts[idx - 1].path
+                        if dest.exists():
+                            dest.unlink()
+                        shutil.move(str(raw), str(dest))
+                        if not dest.exists():
+                            raise ShotRecordError(
+                                shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"
+                            )
+                        write_meta(dest, keys[idx])
+                    else:
+                        total: float | None
+                        try:
+                            total = ffprobe_duration(raw)
+                        except Exception:
+                            total = None
+                        for pos, (idx, t_start) in enumerate(bounds):
+                            end = bounds[pos + 1][1] if pos + 1 < len(bounds) else None
+                            shot = demo.shots[idx - 1]
+                            dest = artifacts[idx - 1].path
+                            _split_continuous_clip(raw, dest, t_start, end, total)
+                            if not dest.exists():
+                                raise ShotRecordError(
+                                    shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"
+                                )
+                            write_meta(dest, keys[idx])
                 except Exception:
+                    failed_shot = demo.shots[active_idx - 1]
                     _capture_failure(
                         page,
                         out,
-                        f"{idx:02d}-{shot.id}",
+                        f"{active_idx:02d}-{failed_shot.id}",
                         evidence_root=evidence_root,
                         diag=diag,
                     )
@@ -473,7 +569,7 @@ def record_shots(
                         pass
                     raise
                 finally:
-                    if shot.fresh_context:
+                    if first_shot.fresh_context:
                         shot_ctx.close()
         finally:
             if setup_page is not None:

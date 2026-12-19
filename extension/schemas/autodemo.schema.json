@@ -110,6 +110,7 @@
           },
           "narration": { "type": "string", "minLength": 1, "description": "旁白文本（同时用于配音和字幕）。" },
           "fresh_context": { "type": "boolean", "default": false },
+          "continuation": { "type": "boolean", "default": false },
           "steps": {
             "type": "array",
             "items": { "$ref": "#/definitions/step" }

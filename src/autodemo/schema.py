@@ -92,6 +92,7 @@ class Shot:
     narration: str
     steps: list[dict] = field(default_factory=list)
     fresh_context: bool = False
+    continuation: bool = False
 
 
 @dataclass
@@ -469,12 +470,23 @@ def load_demo(
         if not isinstance(fresh_context, bool):
             raise ValueError(f"镜头 {shot_id}.fresh_context 必须是布尔值 true/false")
 
+        continuation = raw.get("continuation", False)
+        if not isinstance(continuation, bool):
+            raise ValueError(f"镜头 {shot_id}.continuation 必须是布尔值 true/false")
+        if continuation and fresh_context:
+            raise ValueError(f"镜头 {shot_id}.continuation 与 fresh_context 互斥")
+        if continuation and i == 1:
+            raise ValueError(f"镜头 {shot_id}.continuation 不能用于第一个镜头")
+        if continuation and platform != "web":
+            raise ValueError(f"镜头 {shot_id}.continuation 仅支持 web 平台")
+
         shots.append(
             Shot(
                 id=shot_id,
                 narration=narration.strip(),
                 steps=_validate_steps(raw.get("steps") or [], f"镜头 {shot_id}.steps", platform),
                 fresh_context=fresh_context,
+                continuation=continuation,
             )
         )
 

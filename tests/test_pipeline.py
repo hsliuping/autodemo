@@ -954,6 +954,53 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(payload["status"], "failed")
             self.assertEqual(payload["error"]["code"], "VALIDATION")
 
+    def test_continuation_validation_rules(self) -> None:
+        from autodemo.schema import load_demo
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+
+            def write(name: str, body: str) -> Path:
+                path = root / name
+                path.write_text(body, encoding="utf-8")
+                return path
+
+            first = write(
+                "first.yaml",
+                "demo:\n  name: c\n  base_url: http://t\nshots:\n"
+                "  - id: a\n    narration: a\n    continuation: true\n    steps:\n      - wait: 1\n",
+            )
+            with self.assertRaisesRegex(ValueError, "不能用于第一个镜头"):
+                load_demo(first, None)
+
+            both = write(
+                "both.yaml",
+                "demo:\n  name: c\n  base_url: http://t\nshots:\n"
+                "  - id: a\n    narration: a\n    steps:\n      - wait: 1\n"
+                "  - id: b\n    narration: b\n    fresh_context: true\n    continuation: true\n    steps:\n      - wait: 1\n",
+            )
+            with self.assertRaisesRegex(ValueError, "互斥"):
+                load_demo(both, None)
+
+            ok = write(
+                "ok.yaml",
+                "demo:\n  name: c\n  base_url: http://t\nshots:\n"
+                "  - id: a\n    narration: a\n    steps:\n      - wait: 1\n"
+                "  - id: b\n    narration: b\n    continuation: true\n    steps:\n      - wait: 1\n",
+            )
+            demo = load_demo(ok, None)
+            self.assertFalse(demo.shots[0].continuation)
+            self.assertTrue(demo.shots[1].continuation)
+
+            desktop = write(
+                "desktop.yaml",
+                "demo:\n  name: c\n  platform: win32\n  window: Notepad\nshots:\n"
+                "  - id: a\n    narration: a\n    steps:\n      - win_wait: 1\n"
+                "  - id: b\n    narration: b\n    continuation: true\n    steps:\n      - win_wait: 1\n",
+            )
+            with self.assertRaisesRegex(ValueError, "仅支持 web 平台"):
+                load_demo(desktop, None)
+
     def test_cli_record_json_success_and_validation_exit_code(self) -> None:
         import contextlib
         import io

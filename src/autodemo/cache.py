@@ -45,6 +45,7 @@ def artifact_key(
         "narration": shot.narration,
         "steps": shot.steps,
         "fresh_context": shot.fresh_context,
+        "continuation": shot.continuation,
     }
     if demo.platform == "web":
         payload["viewport"] = {
