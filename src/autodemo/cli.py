@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib.util
 import json
 import re
@@ -16,7 +17,7 @@ from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, concat_clips
 from .qc import check_video_quality
 from .reporting import classify_error, write_failure_context, write_report
-from .schema import Demo, load_demo
+from .schema import SUPPORTED_ACTIONS, Demo, load_demo
 from .screen import record_screen
 from .subtitles import build_srt, split_chunks
 
@@ -145,6 +146,33 @@ def _check(_args) -> None:
     if not ok:
         raise SystemExit(1)
     print("全部依赖就绪。")
+
+
+def _validate(args) -> dict:
+    demo = load_demo(args.demo, args.context)
+    shots = []
+    for index, shot in enumerate(demo.shots, 1):
+        actions = [
+            next((key for key in step if key in SUPPORTED_ACTIONS), "unknown")
+            for step in shot.steps
+        ]
+        shots.append(
+            {
+                "index": index,
+                "id": shot.id,
+                "narration": shot.narration,
+                "actions": actions,
+                "fresh_context": shot.fresh_context,
+                "step_count": len(shot.steps),
+            }
+        )
+    return {
+        "status": "ok",
+        "demo": demo.name,
+        "platform": demo.platform,
+        "shots": shots,
+        "quality": dataclasses.asdict(demo.quality),
+    }
 
 
 def _record_run(args) -> tuple[Demo, list]:
@@ -537,6 +565,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("check", parents=[common], help="检查依赖")
     p.set_defaults(func=_check)
+
+    p = sub.add_parser("validate", parents=[common], help="校验 demo.yaml 并输出镜头清单")
+    p.add_argument("demo", help="demo.yaml 路径")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.set_defaults(func=_validate)
 
     p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm；win32 平台为 mp4）")
     p.add_argument("demo", help="demo.yaml 路径")

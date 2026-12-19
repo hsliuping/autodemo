@@ -50,9 +50,13 @@
 - 新增 `mcp_server.py`（stdio），工具：`validate_demo`、`list_shots`、`run_shot`、`run_build`、`get_run_report`、`get_failure_evidence`、`diagnose_quality_findings`、`rerun_failed_shots`，全部基于 M1/M2 的 JSON。
 - 配套 `SKILL.md`：固化“校验 → 单镜执行 → 读证据 → Agent 提补丁 → 重跑 → 审片”流程；MCP 只读 + 受控执行，不开放生产写操作。
 
-## M5（P2）：VS Code 兼容薄扩展
+## M5（P2）：VS Code 兼容薄扩展 ✅ 已完成（2026-12-19，VS Code 清单安装/卸载验证，Trae 交互验证步骤见 `extension/README.md`）
 
-- `extension/`：YAML schema 补全、镜头树、单镜运行/重试、findings 列表、证据预览（截图/日志）、Agent diff 入口。先在 Trae 实机验证再扩展。
+- `extension/`：零 npm 依赖薄扩展。贡献命令 `validateDemo` / `runShot` / `retryFailed` / `buildAll` / `openReport` / `previewEvidence` / `showAgentDiff`；活动栏「镜头」树显示镜头步数与通过/失败/告警状态；findings 写入 Problems 并定位到镜头行范围；证据预览支持截图/日志/视频；Agent diff 对比 HEAD 与当前 YAML。
+- `extension/schemas/autodemo.schema.json`：demo.yaml 补全与校验 schema（通过 `yamlValidation` 接入 Red Hat YAML 扩展）。
+- CLI 新增 `validate <demo.yaml> [--context] --json`：输出 `{status, demo, platform, shots[{index,id,narration,actions,fresh_context,step_count}], quality}`，供扩展镜头树与校验复用；非法 YAML 退出码 2、`error.code=VALIDATION`。
+- 测试：`extension/test/*.test.js`（node:test，20 个）覆盖行定位、findings→诊断、证据汇总、CLI 跑真实 `validate`、git diff 与扩展激活（stub vscode + 真实 CLI）；Python 侧补 `validate` 用例，全量 56 个测试通过。
+- vsix 产物构建于 `out/autodemo-0.1.0.vsix`（未跟踪）；已在 VS Code 实测 `code --install-extension` / `--uninstall-extension` 通过，Trae 内需按 `extension/README.md` 手动安装并走 5 步交互验证。
 
 ## 顺序与依赖
 

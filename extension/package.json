@@ -1,0 +1,159 @@
+{
+  "name": "autodemo",
+  "displayName": "autodemo Demo QC",
+  "description": "autodemo 薄扩展：demo.yaml 校验/补全、镜头树、单镜运行/重试、findings 列表、证据预览与 Agent diff 审查。",
+  "version": "0.1.0",
+  "publisher": "autodemo",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other",
+    "Linters"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onCommand:autodemo.validateDemo",
+    "onCommand:autodemo.runShot",
+    "onCommand:autodemo.retryFailed",
+    "onCommand:autodemo.buildAll",
+    "onCommand:autodemo.openReport",
+    "onCommand:autodemo.previewEvidence",
+    "onCommand:autodemo.showAgentDiff",
+    "onLanguage:yaml"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "autodemo",
+      "properties": {
+        "autodemo.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "运行 autodemo CLI 的 Python 解释器路径；留空则使用 PATH 中的 python。"
+        },
+        "autodemo.workDir": {
+          "type": "string",
+          "default": "build_demo",
+          "description": "构建工作目录（相对 demo.yaml 所在目录或工作区根目录）。"
+        },
+        "autodemo.contextFile": {
+          "type": "string",
+          "default": "",
+          "description": "可选的 demo-context.json 路径，传给 autodemo 的 --context。"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "autodemo.validateDemo",
+        "title": "autodemo: 校验 demo.yaml",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "autodemo.runShot",
+        "title": "autodemo: 运行镜头",
+        "icon": "$(play)"
+      },
+      {
+        "command": "autodemo.retryFailed",
+        "title": "autodemo: 重试失败镜头",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "autodemo.buildAll",
+        "title": "autodemo: 构建全部镜头",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "autodemo.openReport",
+        "title": "autodemo: 打开构建报告",
+        "icon": "$(json)"
+      },
+      {
+        "command": "autodemo.showAgentDiff",
+        "title": "autodemo: 查看 Agent diff（YAML 当前 vs HEAD）",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "autodemo.previewEvidence",
+        "title": "autodemo: 预览证据（截图/日志/视频）",
+        "icon": "$(preview)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "autodemo",
+          "title": "autodemo",
+          "icon": "resources/shots.svg"
+        }
+      ]
+    },
+    "views": {
+      "autodemo": [
+        {
+          "id": "autodemo.shots",
+          "name": "镜头"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "autodemo.validateDemo",
+          "when": "view == autodemo.shots",
+          "group": "navigation@1"
+        },
+        {
+          "command": "autodemo.retryFailed",
+          "when": "view == autodemo.shots",
+          "group": "navigation@2"
+        },
+        {
+          "command": "autodemo.buildAll",
+          "when": "view == autodemo.shots",
+          "group": "navigation@3"
+        },
+        {
+          "command": "autodemo.previewEvidence",
+          "when": "view == autodemo.shots",
+          "group": "navigation@4"
+        },
+        {
+          "command": "autodemo.openReport",
+          "when": "view == autodemo.shots",
+          "group": "navigation@5"
+        },
+        {
+          "command": "autodemo.showAgentDiff",
+          "when": "view == autodemo.shots",
+          "group": "navigation@6"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "autodemo.runShot",
+          "when": "view == autodemo.shots && viewItem == autodemoShot",
+          "group": "inline@1"
+        },
+        {
+          "command": "autodemo.runShot",
+          "when": "view == autodemo.shots && viewItem == autodemoShot",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "yamlValidation": [
+      {
+        "fileMatch": [
+          "demo.yaml",
+          "**/demo.yaml",
+          "*demo*.yaml",
+          "*demo*.yml"
+        ],
+        "url": "./schemas/autodemo.schema.json"
+      }
+    ]
+  }
+}

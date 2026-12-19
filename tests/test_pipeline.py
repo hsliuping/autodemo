@@ -915,6 +915,45 @@ class ReportingTests(unittest.TestCase):
             self.assertIn("03-detail", md)
             self.assertEqual(Path(paths["json"]), (root / "failure-context.json").resolve())
 
+    def test_cli_validate_json_outputs_shots_and_quality(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: validate-demo\n  base_url: http://example.test\n"
+                "  quality:\n    min_text_length: 30\n"
+                "shots:\n  - id: open\n    narration: 讲解。\n    steps:\n      - goto: /dashboard\n      - wait: 1\n"
+                "  - id: detail\n    narration: 详情。\n    fresh_context: true\n    steps:\n      - click: '.row'\n",
+                encoding="utf-8",
+            )
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = cli.main(["validate", str(demo_yaml), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["platform"], "web")
+            self.assertEqual([shot["id"] for shot in payload["shots"]], ["open", "detail"])
+            self.assertEqual(payload["shots"][0]["actions"], ["goto", "wait"])
+            self.assertEqual(payload["shots"][1]["fresh_context"], True)
+            self.assertEqual(payload["quality"]["min_text_length"], 30)
+            self.assertIn("silence_ratio", payload["quality"])
+
+            bad_yaml = root / "bad.yaml"
+            bad_yaml.write_text("demo:\n  name: bad\nshots: []\n", encoding="utf-8")
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.main(["validate", str(bad_yaml), "--json"])
+            self.assertEqual(code, 2)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "failed")
+            self.assertEqual(payload["error"]["code"], "VALIDATION")
+
     def test_cli_record_json_success_and_validation_exit_code(self) -> None:
         import contextlib
         import io

@@ -1,0 +1,303 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autodemo.local/schemas/autodemo.schema.json",
+  "title": "autodemo demo.yaml",
+  "description": "autodemo 演示视频定义：demo 全局配置 + setup 预置步骤 + shots 镜头列表。",
+  "type": "object",
+  "required": ["demo", "shots"],
+  "properties": {
+    "demo": {
+      "type": "object",
+      "required": ["name"],
+      "description": "全局配置；web 平台还需 base_url（可在 YAML 或 --context 中提供）。",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "成片文件名（不含扩展名）。"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["web", "win32"],
+          "default": "web",
+          "description": "录制平台：web 用 Playwright，win32 用桌面窗口自动化。"
+        },
+        "base_url": {
+          "type": "string",
+          "description": "Web 应用根地址。"
+        },
+        "window": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "$ref": "#/definitions/windowSpec" }
+          ],
+          "description": "win32 目标窗口条件（标题字符串或条件映射）。"
+        },
+        "desktop": {
+          "type": "object",
+          "description": "win32 桌面录制参数。",
+          "additionalProperties": false,
+          "properties": {
+            "size": { "type": "string", "pattern": "^[1-9][0-9]*x[1-9][0-9]*$", "default": "1920x1080" },
+            "fps": { "type": "integer", "minimum": 1, "default": 30 },
+            "monitor": { "type": "integer", "minimum": 0, "default": 0 },
+            "start_delay": { "type": "number", "minimum": 0, "default": 0.5 },
+            "stop_delay": { "type": "number", "minimum": 0, "default": 0.4 }
+          }
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "integer", "minimum": 1, "default": 1920 },
+            "height": { "type": "integer", "minimum": 1, "default": 1080 }
+          }
+        },
+        "voice": { "type": "string", "minLength": 1, "default": "zh-CN-YunxiNeural" },
+        "rate": { "type": "string", "minLength": 1, "default": "+0%" },
+        "headless": { "type": "boolean", "default": false },
+        "cursor_highlight": { "type": "boolean", "default": true },
+        "mask_selectors": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "录制时遮罩的 CSS 选择器（如敏感信息）。"
+        },
+        "browser_args": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "block_external": { "type": "boolean", "default": false },
+        "lead": { "type": "number", "minimum": 0, "default": 0.5 },
+        "tail": { "type": "number", "minimum": 0, "default": 1.0 },
+        "subtitle_max_chars": { "type": "integer", "minimum": 1, "default": 20 },
+        "quality": {
+          "type": "object",
+          "description": "质检阈值（空白页/黑帧/静音）。",
+          "additionalProperties": false,
+          "properties": {
+            "min_text_length": { "type": "integer", "minimum": 1, "default": 20 },
+            "blank_pixel_stddev": { "type": "number", "minimum": 0, "default": 5.0 },
+            "allow_blank_selectors": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "black_frame_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.02 },
+            "min_black_duration": { "type": "number", "minimum": 0, "default": 0.5 },
+            "silence_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.5 },
+            "min_silence_duration": { "type": "number", "minimum": 0, "default": 1.0 }
+          }
+        }
+      }
+    },
+    "setup": {
+      "type": "array",
+      "description": "每个镜头开拍前运行一次的预置步骤（如登录），不导出画面。",
+      "items": { "$ref": "#/definitions/step" }
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "description": "镜头列表：每个镜头 = 一段独立录屏 + 一段旁白 + 自动字幕。",
+      "items": {
+        "type": "object",
+        "required": ["id", "narration"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "镜头 id：字母、数字、下划线、连字符。"
+          },
+          "narration": { "type": "string", "minLength": 1, "description": "旁白文本（同时用于配音和字幕）。" },
+          "fresh_context": { "type": "boolean", "default": false },
+          "steps": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/step" }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "windowSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "title_re": { "type": "string", "minLength": 1 },
+        "class_name": { "type": "string", "minLength": 1 },
+        "control_type": { "type": "string", "minLength": 1 },
+        "auto_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "index": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "target": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "控件定位映射：name/control_type/auto_id/text/image/x+y 等。",
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "title": { "type": "string", "minLength": 1 },
+            "title_re": { "type": "string", "minLength": 1 },
+            "class_name": { "type": "string", "minLength": 1 },
+            "control_type": { "type": "string", "minLength": 1 },
+            "auto_id": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "text": { "type": "string", "minLength": 1 },
+            "image": { "type": "string", "minLength": 1 },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "double": { "type": "boolean" },
+            "window": { "oneOf": [{ "type": "string", "minLength": 1 }, { "$ref": "#/definitions/windowSpec" }] },
+            "timeout": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "description": "单个动作：必须且只能包含一个受支持的动作键，可附带 full_page/wait_until/timeout。",
+      "additionalProperties": false,
+      "properties": {
+        "goto": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["path"],
+              "additionalProperties": false,
+              "properties": { "path": { "type": "string", "minLength": 1 } }
+            }
+          ],
+          "description": "打开页面路径或 URL（web）。"
+        },
+        "click": { "type": "string", "minLength": 1, "description": "点击 CSS/文本选择器（web）。" },
+        "fill": {
+          "type": "object",
+          "required": ["selector"],
+          "additionalProperties": false,
+          "properties": {
+            "selector": { "type": "string", "minLength": 1 },
+            "text": { "type": "string" }
+          },
+          "description": "向输入框填值（web）。"
+        },
+        "press": { "type": "string", "minLength": 1, "description": "按键（web）。" },
+        "hover": { "type": "string", "minLength": 1, "description": "悬停选择器（web）。" },
+        "wait_for": { "type": "string", "minLength": 1, "description": "等待选择器出现（web）。" },
+        "scroll": {
+          "type": "object",
+          "description": "滚动页面，例如 {dy: 400}（web）。",
+          "properties": { "dy": { "type": "number" }, "dx": { "type": "number" } }
+        },
+        "eval": { "type": "string", "minLength": 1, "description": "执行 JS 表达式（web）。" },
+        "wait": { "type": "number", "minimum": 0, "description": "等待秒数。" },
+        "screenshot": { "type": "string", "minLength": 1, "description": "截图保存路径。" },
+        "win_launch": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["path"],
+              "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "args": { "type": "array", "items": { "type": "string" } },
+                "cwd": { "type": "string", "minLength": 1 },
+                "wait": { "type": "number", "minimum": 0 }
+              }
+            }
+          ],
+          "description": "启动 Windows 程序（win32）。"
+        },
+        "win_activate": {
+          "oneOf": [{ "type": "string", "minLength": 1 }, { "$ref": "#/definitions/windowSpec" }],
+          "description": "激活窗口（win32）。"
+        },
+        "win_click": { "$ref": "#/definitions/target", "description": "点击控件（win32）。" },
+        "win_settext": {
+          "type": "object",
+          "required": ["target", "text"],
+          "properties": {
+            "target": { "$ref": "#/definitions/target" },
+            "text": { "type": "string" }
+          },
+          "description": "设置控件文本（win32）。"
+        },
+        "win_type": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1 },
+                "target": { "$ref": "#/definitions/target" }
+              }
+            }
+          ],
+          "description": "键入文本（win32）。"
+        },
+        "win_hotkey": { "type": "string", "minLength": 1, "description": "按键组合，例如 ctrl+s（win32）。" },
+        "win_wait": { "type": "number", "minimum": 0, "description": "等待秒数（win32）。" },
+        "win_wait_text": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1 },
+                "timeout": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            }
+          ],
+          "description": "等待窗口文本（win32，需 OCR）。"
+        },
+        "win_wait_image": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["image"],
+              "properties": {
+                "image": { "type": "string", "minLength": 1 },
+                "timeout": { "type": "number", "exclusiveMinimum": 0 },
+                "threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+              }
+            }
+          ],
+          "description": "等待屏幕图像匹配（win32）。"
+        },
+        "win_scroll": {
+          "type": "object",
+          "required": ["dy"],
+          "properties": {
+            "dy": { "type": "number" },
+            "target": { "$ref": "#/definitions/target" }
+          },
+          "description": "滚动（win32）。"
+        },
+        "win_screenshot": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "required": ["path"],
+              "additionalProperties": false,
+              "properties": { "path": { "type": "string", "minLength": 1 } }
+            }
+          ],
+          "description": "截图（win32）。"
+        },
+        "full_page": { "type": "boolean" },
+        "wait_until": { "type": "string", "enum": ["commit", "domcontentloaded", "load", "networkidle"] },
+        "timeout": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  }
+}
