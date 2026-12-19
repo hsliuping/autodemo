@@ -53,8 +53,11 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
    - 只重跑失败镜头：`rerun_failed_shots`（CLI：`autodemo build demo.yaml --retry-failed`）。
    - 全量构建：`run_build`（CLI：`autodemo build demo.yaml --work build_demo --burn`）。
    - 只重建指定镜头：`run_build(only=["shot_id"])`（CLI：`--only shot_id`）。
+   - 批量构建多个 demo：`run_build_all`（CLI：`autodemo build-all ... --continue-on-error --json`）。
 7. **审片**：读最终报告 `report.json` 的 `output`、`srt`、`burned`、`media`、`findings`；
    `findings` 清空或仅剩预期项，且 `media.duration`、音视频流存在，才算验收通过。
+   需要交付视频之外产物时跑 `export_artifacts`（CLI：`autodemo export ...`），读 `manifest.json`
+   的 `chapters` / `shots` / `findings` 与各产物路径。
 
 ## 工具与 CLI 对照
 
@@ -64,10 +67,31 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 | `list_shots` | 无 | 列出镜头 id、旁白、动作 |
 | `run_shot` | `record --only` + `voice --only` / `build --only` | 单镜执行与质检 |
 | `run_build` | `autodemo build ... --json` | 全流程构建并写报告 |
+| `run_build_all` | `autodemo build-all ... --json` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
+| `export_artifacts` | `autodemo export ... --json` | 从已有构建结果导出多格式产物（PPTX/封面/关键帧/图文卡片/文字稿/manifest） |
 | `get_run_report` | 读取 `<work>/report.json` | 返回上次报告与 failure-context 路径 |
 | `get_failure_evidence` | 读取 `<work>/evidence/` | 证据清单、文本预览、findings |
 | `diagnose_quality_findings` | 读取报告 `findings` | 按类别分组并补全建议动作 |
 | `rerun_failed_shots` | `autodemo build ... --retry-failed` | 只重跑上次失败镜头 |
+
+## 多格式产物与批量交付
+
+同一份 `demo.yaml` 构建后还可交付视频之外的产物（CLI `export`/`build --artifacts`，MCP `export_artifacts`；需 `pip install -e ".[artifacts]"`，缺失时错误类别为 `TOOL`）：
+
+```text
+<out_dir>/
+├── cover.png            # 1920×1080 封面（首镜关键帧虚化 + 标题/副标题/时长）
+├── keyframes/NN-id.png  # 逐镜头关键帧（--keyframe-at 比例，默认 0.6）
+├── cards/NN-id.png      # 1920×1080 图文卡片（左图右文：序号/章节标题/旁白/时间）
+├── <name>.pptx          # 16:9：封面 + 目录 + 每镜一页（图片+旁白，备注含完整口播）
+├── transcript.md        # 章节表 + 完整文字稿
+└── manifest.json        # 机读清单：章节、镜头、findings、各产物路径
+```
+
+- 时间线优先取构建报告 `shots[].audio_duration/target_duration`；缺失时回退探测 `clips/`、`shots/` 素材。
+- `build-all`（MCP `run_build_all`）：每个 demo 独立 `<work-root>/<文件名>` 中间目录，成片 `<out-dir>/<文件名>.mp4`；`--continue-on-error` 遇错继续，否则遇错即停。
+- 读汇总报告：`summary.ok/failed/skipped/findings/reused_shots/total_duration` 与 `summary.pending_review[]`（待审片项，含 `demo/shot_id/code/severity/message`）；`status` 为 `ok`/`partial`/`failed`，任一失败退出码 `1`。
+- 时间线/章节标题由旁白派生；标题副标题用 `run_build` 后 `export_artifacts(title=..., subtitle=...)` 或 CLI `--title/--subtitle`。
 
 ## 报告与证据速查
 

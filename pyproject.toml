@@ -32,6 +32,10 @@ desktop = [
     "numpy>=1.24",
     "rapidocr-onnxruntime>=1.3",
 ]
+artifacts = [
+    "python-pptx>=1.0",
+    "pillow>=10.0",
+]
 
 [project.scripts]
 autodemo = "autodemo.cli:main"

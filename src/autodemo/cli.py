@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import importlib.util
+import io
 import json
 import re
 import sys
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import __version__
+from .artifacts import export_artifacts
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, concat_clips
@@ -136,6 +139,20 @@ def _check(_args) -> None:
             print(f"desktop    OK（OCR: {ocr_name}）")
             record("desktop", True, f"OK（OCR: {ocr_name}）", optional=True)
             record("ocr", True, ocr_name, optional=True)
+
+    # 多格式产物（PPTX/封面/图文卡片）为可选能力。
+    artifacts_missing: list[str] = []
+    if importlib.util.find_spec("pptx") is None:
+        artifacts_missing.append("python-pptx")
+    if importlib.util.find_spec("PIL") is None:
+        artifacts_missing.append("pillow")
+    if artifacts_missing:
+        print("artifacts  可选依赖未安装：" + ", ".join(artifacts_missing))
+        print("           多格式产物需要: pip install -e \".[artifacts]\"")
+        record("artifacts", False, "可选依赖未安装：" + ", ".join(artifacts_missing), optional=True)
+    else:
+        print("artifacts  OK（PPTX/封面/图文卡片）")
+        record("artifacts", True, "OK", optional=True)
 
     report = {"status": "ok" if ok else "failed", "checks": checks}
     if getattr(_args, "json", False):
@@ -522,6 +539,24 @@ def _build(args) -> dict:
             "findings": all_findings,
             "evidence": str(evidence_dir.resolve()),
         }
+        if getattr(args, "artifacts", False):
+            art_dir = out.parent / f"{out.stem}-artifacts"
+            print(f"[产物] 生成多格式产物 → {art_dir}")
+            exported = export_artifacts(
+                demo,
+                work=work,
+                out_dir=art_dir,
+                video=out,
+                report_path=report_path,
+                findings=all_findings,
+                srt=srt_path,
+                title=getattr(args, "title", None),
+                subtitle=getattr(args, "subtitle", None),
+            )
+            report["artifacts"] = exported["artifacts"]
+            report["manifest"] = exported["manifest"]
+            report["chapters"] = exported["chapters"]
+            print(f"[产物] PPTX {exported['artifacts']['pptx']}")
         _write_report(report_path, report)
         print(f"[报告] {report_path.resolve()}")
         return report
@@ -558,6 +593,194 @@ def _build(args) -> dict:
         if isinstance(exc, Exception):
             exc._autodemo_report = report  # type: ignore[attr-defined]
         raise
+
+
+def _read_json(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _export(args) -> dict:
+    demo = load_demo(args.demo, args.context, allow_unresolved_env=True)
+    work = Path(args.work)
+    out_dir = Path(args.out) if args.out else Path("dist") / f"{demo.name}-artifacts"
+    video = Path(args.video) if args.video else None
+    result = export_artifacts(
+        demo,
+        work=work,
+        out_dir=out_dir,
+        video=video,
+        report_path=Path(args.report) if args.report else work / "report.json",
+        title=args.title,
+        subtitle=args.subtitle,
+        keyframe_ratio=args.keyframe_at,
+    )
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    say(f"[产物] 封面 {result['artifacts']['cover']}")
+    say(f"[产物] PPTX {result['artifacts']['pptx']}")
+    say(
+        f"[产物] 关键帧 {len(result['artifacts']['keyframes'])} 张，"
+        f"图文卡片 {len(result['artifacts']['cards'])} 张"
+    )
+    say(f"[产物] 文字稿 {result['artifacts']['transcript']}")
+    say(f"[产物] 清单 {result['manifest']}")
+    return result
+
+
+def _discover_demos(patterns: list[str]) -> list[Path]:
+    found: list[Path] = []
+    for pattern in patterns:
+        path = Path(pattern)
+        if path.is_dir():
+            candidates = sorted([*path.glob("*.yaml"), *path.glob("*.yml")])
+        elif any(ch in pattern for ch in "*?["):
+            candidates = sorted(p for p in Path().glob(pattern) if p.is_file())
+        else:
+            candidates = [path] if path.is_file() else []
+        if not candidates:
+            raise ValueError(f"未找到 demo YAML：{pattern}")
+        found.extend(candidates)
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for path in found:
+        resolved = path.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(path)
+    return unique
+
+
+def _build_all(args) -> dict:
+    demos = _discover_demos(list(args.demos))
+    work_root = Path(args.work_root)
+    out_dir = Path(args.out_dir)
+    report_path = Path(args.report) if args.report else work_root / "build-all-report.json"
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    items: list[dict] = []
+
+    for index, demo_path in enumerate(demos, 1):
+        stem = demo_path.stem
+        work = work_root / stem
+        out = out_dir / f"{stem}.mp4"
+        item_report = work / "report.json"
+        say(f"[批量] {index}/{len(demos)} {demo_path}")
+        argv = [
+            "build",
+            str(demo_path),
+            "--work",
+            str(work),
+            "-o",
+            str(out),
+            "--report",
+            str(item_report),
+        ]
+        if args.context:
+            argv += ["--context", args.context]
+        if args.burn:
+            argv.append("--burn")
+        if args.artifacts:
+            argv.append("--artifacts")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = main(argv)
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+
+        report = _read_json(item_report)
+        shots = report.get("shots") or []
+        reused_shots = sum(
+            1
+            for shot in shots
+            if isinstance(shot, dict) and (shot.get("video_reused") or shot.get("audio_reused"))
+        )
+        findings = report.get("findings") or []
+        media = report.get("media") or {}
+        status = "ok" if code == 0 and report.get("status") == "ok" else "failed"
+        error = report.get("error")
+        if error is None and status != "ok":
+            error = {
+                "code": "UNKNOWN",
+                "message": buffer.getvalue().strip()[-500:] or f"退出码 {code}",
+            }
+        items.append(
+            {
+                "demo": report.get("demo") or stem,
+                "yaml": str(demo_path.resolve()),
+                "status": status,
+                "exit_code": code,
+                "report": str(item_report.resolve()) if item_report.is_file() else None,
+                "output": report.get("output"),
+                "duration": round(float(media.get("duration") or 0.0), 3),
+                "shot_count": len(shots),
+                "reused_shots": reused_shots,
+                "findings_count": len(findings),
+                "artifacts": report.get("artifacts"),
+                "error": error,
+            }
+        )
+        say(
+            f"[批量] {index}/{len(demos)} {items[-1]['demo']}: {status} "
+            f"(时长 {items[-1]['duration']:.1f}s, 复用镜头 {items[-1]['reused_shots']}/{items[-1]['shot_count']}, "
+            f"findings {items[-1]['findings_count']})"
+        )
+        if status != "ok" and not args.continue_on_error:
+            break
+
+    ok_count = sum(1 for item in items if item["status"] == "ok")
+    failed_count = len(items) - ok_count
+    if failed_count == 0 and len(items) == len(demos):
+        status = "ok"
+    elif ok_count == 0:
+        status = "failed"
+    else:
+        status = "partial"
+    pending_review: list[dict] = []
+    for item in items:
+        if item["report"]:
+            for finding in (_read_json(Path(item["report"])).get("findings") or []):
+                if isinstance(finding, dict):
+                    pending_review.append(
+                        {
+                            "demo": item["demo"],
+                            "shot_id": finding.get("shot_id"),
+                            "code": finding.get("code"),
+                            "severity": finding.get("severity"),
+                            "message": finding.get("message"),
+                        }
+                    )
+    summary = {
+        "total": len(demos),
+        "processed": len(items),
+        "ok": ok_count,
+        "failed": failed_count,
+        "skipped": len(demos) - len(items),
+        "findings": sum(item["findings_count"] for item in items),
+        "pending_review": pending_review,
+        "reused_shots": sum(item["reused_shots"] for item in items),
+        "total_duration": round(sum(item["duration"] for item in items), 2),
+    }
+    aggregate = {
+        "status": status,
+        "demo": "build-all",
+        "report": str(report_path.resolve()),
+        "total": len(demos),
+        "items": items,
+        "summary": summary,
+        "exit_code": 0 if status == "ok" else 1,
+    }
+    _write_report(report_path, aggregate)
+    say(
+        f"[批量] 汇总：{status} · 成功 {ok_count} / 失败 {failed_count} / 跳过 "
+        f"{summary['skipped']} · findings {summary['findings']}"
+    )
+    say(f"[报告] {report_path.resolve()}")
+    return aggregate
 
 
 def _record_screen(args) -> None:
@@ -615,6 +838,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--burn", action="store_true", help="额外烧录字幕版本")
     p.add_argument("--only", action="append", help="只重建指定镜头 id；可重复或用逗号分隔")
     p.add_argument("--force", action="store_true", help="强制重建全部镜头素材")
+    p.add_argument(
+        "--artifacts",
+        action="store_true",
+        help="构建完成后导出多格式产物（PPTX/封面/关键帧/图文卡片/manifest）到 <out 目录>/<name>-artifacts",
+    )
+    p.add_argument("--title", default=None, help="--artifacts 时封面与 PPTX 标题，默认 demo.name")
+    p.add_argument("--subtitle", default=None, help="--artifacts 时副标题")
     p.add_argument("--report", default=None, help="构建报告 JSON 路径，默认 <work>/report.json")
     p.add_argument(
         "--retry-failed",
@@ -622,6 +852,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="读取上次构建报告，只重跑失败镜头（录制与配音按缓存键增量复用）",
     )
     p.set_defaults(func=_build)
+
+    p = sub.add_parser(
+        "export",
+        parents=[common],
+        help="从已有构建产物导出多格式产物（PPTX/封面/关键帧/图文卡片/manifest/文字稿）",
+    )
+    p.add_argument("demo")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.add_argument("--work", default="build_demo", help="中间产物目录（clips/shots/audio/report.json）")
+    p.add_argument("--out", default=None, help="产物目录，默认 dist/<demo name>-artifacts")
+    p.add_argument("--video", default=None, help="成片视频；默认取构建报告 output 或 <work>/<name>.mp4")
+    p.add_argument("--report", default=None, help="构建报告 JSON，默认 <work>/report.json")
+    p.add_argument("--title", default=None, help="封面与 PPTX 标题，默认 demo.name")
+    p.add_argument("--subtitle", default=None, help="副标题")
+    p.add_argument(
+        "--keyframe-at",
+        type=float,
+        default=0.6,
+        help="关键帧取自每镜旁白窗口内的比例位置（0-1）",
+    )
+    p.set_defaults(func=_export)
+
+    p = sub.add_parser(
+        "build-all",
+        parents=[common],
+        help="批量构建多个 demo.yaml（支持目录/glob），汇总成功、失败、复用、质检与时长",
+    )
+    p.add_argument("demos", nargs="+", help="demo.yaml 路径、目录（取 *.yaml/*.yml）或 glob 模式")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json（应用于全部 demo）")
+    p.add_argument("--work-root", default="build_all", help="每个 demo 的中间产物根目录")
+    p.add_argument("--out-dir", default="dist", help="成片输出目录")
+    p.add_argument("--burn", action="store_true", help="每个 demo 额外烧录字幕版本")
+    p.add_argument("--artifacts", action="store_true", help="每个 demo 构建后导出多格式产物")
+    p.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="单个 demo 失败后继续构建其余 demo（默认遇到失败即停止）",
+    )
+    p.add_argument("--report", default=None, help="批量汇总报告 JSON，默认 <work-root>/build-all-report.json")
+    p.set_defaults(func=_build_all)
 
     p = sub.add_parser("record-screen", parents=[common], help="录制物理屏幕（无法自动化的桌面应用用）")
     p.add_argument("out", help="输出 mp4 路径")
@@ -641,6 +911,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         result = args.func(args)
         if getattr(args, "json", False) and isinstance(result, dict):
             print(json.dumps(result, ensure_ascii=False, indent=2))
+        if isinstance(result, dict) and isinstance(result.get("exit_code"), int):
+            return result["exit_code"]
     except SystemExit:
         raise
     except Exception as exc:

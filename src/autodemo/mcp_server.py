@@ -402,6 +402,54 @@ def rerun_failed_shots(
     }
 
 
+@mcp.tool()
+def export_artifacts(
+    demo: str,
+    work: str | None = None,
+    out: str | None = None,
+    title: str | None = None,
+    subtitle: str | None = None,
+) -> dict:
+    """导出多格式产物：PPTX、封面、关键帧、图文卡片、manifest.json 与完整文字稿。"""
+    argv = ["export", demo]
+    if work:
+        argv += ["--work", work]
+    if out:
+        argv += ["--out", out]
+    if title:
+        argv += ["--title", title]
+    if subtitle:
+        argv += ["--subtitle", subtitle]
+    return _run_cli(argv)
+
+
+@mcp.tool()
+def run_build_all(
+    demos: list[str],
+    work_root: str | None = None,
+    out_dir: str | None = None,
+    burn: bool = False,
+    artifacts: bool = False,
+    continue_on_error: bool = True,
+    report: str | None = None,
+) -> dict:
+    """批量构建多个 demo.yaml（目录或 glob），汇总成功、失败、复用、质检与时长。"""
+    argv = ["build-all", *demos]
+    if work_root:
+        argv += ["--work-root", work_root]
+    if out_dir:
+        argv += ["--out-dir", out_dir]
+    if burn:
+        argv.append("--burn")
+    if artifacts:
+        argv.append("--artifacts")
+    if not continue_on_error:
+        argv.append("--continue-on-error")
+    if report:
+        argv += ["--report", report]
+    return _run_cli(argv)
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodemo-mcp", description="autodemo MCP Server（stdio）")
     parser.add_argument(

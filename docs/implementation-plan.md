@@ -68,6 +68,30 @@
 - 测试：`ExplainerTemplateTests` 校验舞台资源、布局覆盖、`scenes.js` 与 `demo.yaml` 镜头/场景 id 一致性、`goto` 指向对应场景、`script.md` 包含全部口播稿。
 - 实测：9 镜录制 + edge-tts 配音 + 字幕 + 合成（约 4 分 44 秒成片）+ 质检，无 `BLANK_PAGE` / `BLACK_FRAME` / `FREEZE_FRAME` / `SILENCE` / `AUDIO_*` / `SUBTITLE_*` findings。
 
+## M6（P2）：多格式产物 + 批量构建 ✅ 已完成（2026-12-19）
+
+**依据**：requirements v0.4「脚本复用、批量交付与多格式产物」（从同一动作图输出图文步骤、截图、manifest.json、章节与完整文字稿）；product-strategy.md「`build-all --continue-on-error`，汇总成功、失败、复用、质检、时长和待审片项」。
+
+**改动**
+
+- 新增 `src/autodemo/artifacts.py`：`export_artifacts(demo, work, out_dir, video, title, subtitle, keyframe_ratio, findings, srt)`，从同一动作图导出
+  - `cover.png`（1920×1080：首镜关键帧虚化压暗 + 标题/副标题/时长/镜头数）
+  - `keyframes/<序号>-<id>.png`：逐镜头关键帧（默认取旁白时长 60% 处，`--keyframe-at` 可调）
+  - `cards/<序号>-<id>.png`：图文卡片（左图右文：金色序号、章节标题、旁白、时间范围）
+  - `<name>.pptx`：16:9（封面 + 目录 + 每镜一页：图片 + 旁白，备注含完整口播与时间）
+  - `transcript.md`：章节表 + 完整文字稿
+  - `manifest.json`：机读清单（标题、视频/字幕路径、`chapters[]`、`shots[]`、`findings`、各产物路径）
+- 时间线解析顺序：报告 `shots[].audio_duration/target_duration` → 缺少时回退探测 `clips/`、`shots/` 素材（`ffprobe_duration`），无主视频时按各镜头素材时长拼接。
+- `cli.py` 新增 `export <demo.yaml>` 与 `build-all <demo.yaml...>` 子命令；`build --artifacts`（配套 `--title/--subtitle`）在报告写出前调用导出，并把 `artifacts/manifest/chapters` 写回报告。
+- `build-all`：每个 demo 独立中间目录 `<work-root>/<文件名>`，成片 `<out-dir>/<文件名>.mp4`；`--continue-on-error` 遇错继续（默认遇错即停，剩余计入 `skipped`）；汇总报告默认 `<work-root>/build-all-report.json`，`summary` 含 `total/processed/ok/failed/skipped/findings/reused_shots/total_duration/pending_review[]`；任一失败退出码 `1`，全部成功 `0`。
+- MCP 新增 `export_artifacts`、`run_build_all` 两个工具（复用 CLI 行为）。
+- `pyproject.toml` 新增可选依赖 `artifacts = ["python-pptx>=1.0", "pillow>=10.0"]`；`artifacts.py` 懒加载，缺失时给可读的 `TOOL` 错误并提示 `pip install -e ".[artifacts]"`；`check` 相应提示；`reporting.classify_error` 识别可选依赖缺失为 `TOOL`。
+- 未改 YAML schema：章节标题由旁白首分句派生（≤18 字），标题/副标题走 CLI `--title/--subtitle`。
+
+**测试**：`ArtifactExportTests`（产物齐全、manifest 章节与时间、关键帧取帧位置、无报告时回退镜头素材、无媒体报 FileNotFoundError、可选依赖缺失为 TOOL、CLI JSON 干净）与 `BuildAllTests`（continue-on-error 聚合、遇错即停、缺 demo 退出码 2 VALIDATION）；全量 74 个 Python 测试通过。
+
+**实测**：`build templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 -o out/vi01/value-investing-01.mp4 --artifacts --title ... --subtitle ...` 复用素材快速重合成并导出 9 关键帧 + 9 卡片 + 封面 + 11 页 PPTX + 文字稿 + manifest；PPTX 可用 python-pptx 重开校验（16:9、备注含旁白），封面/卡片为 1920×1080。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。

@@ -35,6 +35,9 @@ winget install Gyan.FFmpeg
 
 # 4.（可选）Windows 桌面平台能力：UIA 控件定位 + OCR/模板兜底
 pip install -e ".[desktop]"
+
+# 5.（可选）多格式产物：PPTX / 封面 / 图文卡片（python-pptx + pillow）
+pip install -e ".[artifacts]"
 ```
 
 自检：
@@ -123,23 +126,32 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 
 | 命令 | 作用 |
 | --- | --- |
-| `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖为可选项） |
-| `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告 |
+| `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖、多格式产物依赖为可选项） |
+| `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
 | `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → 成片） |
+| `autodemo export <demo.yaml>` | 从已有构建结果导出多格式产物（PPTX/封面/关键帧/图文卡片/文字稿/manifest） |
+| `autodemo build-all <demo.yaml...>` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
 
 常用参数：
 
 | 参数 | 可用命令 | 作用 |
 | --- | --- | --- |
-| `--context <json>` | `record/voice/compose/build` | 加载外部系统生成的通用上下文和变量 |
+| `--context <json>` | `record/voice/compose/build/export/build-all` | 加载外部系统生成的通用上下文和变量 |
 | `--only <shot-id>` | `record/voice/build` | 只强制重建指定镜头；可重复传入，也可用逗号分隔 |
 | `--force` | `record/voice/build` | 强制重建全部镜头素材 |
-| `--burn` | `build` | 额外输出硬字幕版本 |
-| `--work <dir>` | `build/compose` | 中间产物目录；`compose` 默认读取 `<work>/shots` 和 `<work>/audio` |
-| `--report <path>` | `build` | 构建报告路径，默认 `<work>/report.json` |
+| `--burn` | `build/build-all` | 额外输出硬字幕版本 |
+| `--artifacts` | `build/build-all` | 构建完成后导出多格式产物到 `<out 目录>/<name>-artifacts` |
+| `--title <文本>` / `--subtitle <文本>` | `build/export` | 封面、PPTX 与文字稿的标题/副标题，默认 `demo.name` |
+| `--work <dir>` | `build/compose/export/build-all` | 中间产物目录；`compose`/`export` 默认读取 `<work>/shots` 和 `<work>/audio` |
+| `--work-root <dir>` | `build-all` | 批量构建的中间产物根目录，每个 demo 用 `<work-root>/<文件名>`，默认 `build_all` |
+| `--out-dir <dir>` | `build-all` | 批量成片输出目录，默认 `dist` |
+| `--continue-on-error` | `build-all` | 某个 demo 失败后继续处理其余 demo（默认遇错即停） |
+| `--report <path>` | `build/export/build-all` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json` |
+| `--keyframe-at <0~1>` | `export` | 关键帧取帧位置（镜头旁白时长的比例），默认 `0.6` |
+| `--video <mp4>` | `export` | 指定主视频路径（缺省按报告 `output` → `<work>/<name>.mp4` → `dist/<name>.mp4` 探测） |
 | `--debug` | 全部命令 | 出错时输出完整堆栈 |
 
 ## 单镜头返工
@@ -262,6 +274,44 @@ shots:
 ```
 
 失败时报告至少包含 `status: "failed"` 和错误信息；录制失败还会在素材目录生成 `<序号>-<shot-id>.error.png` 与 `.error.html`，方便 AI 或人工定位选择器、弹窗和页面状态问题。
+
+## 多格式产物与批量构建
+
+一条 `demo.yaml` 的动作图可以同时产出视频之外的交付物（需先 `pip install -e ".[artifacts]"`，缺少依赖时 `autodemo check` 会提示，报错类别为 `TOOL`）：
+
+```bash
+# 构建时一并导出（输出到 dist/example-demo-artifacts/）
+autodemo build examples/example.yaml --burn --artifacts --title "示例演示" --subtitle "第 01 集"
+
+# 或基于已有构建结果单独导出
+autodemo export examples/example.yaml --work build_demo --out dist/example-demo-artifacts
+```
+
+产物清单（`<out_dir>/` 下）：
+
+| 文件 | 说明 |
+| --- | --- |
+| `cover.png` | 1920×1080 封面：首镜关键帧虚化压暗 + 标题/副标题/时长 |
+| `keyframes/<序号>-<id>.png` | 逐镜头关键帧（默认取旁白时长 60% 位置，`--keyframe-at` 可调） |
+| `cards/<序号>-<id>.png` | 1920×1080 图文卡片：左图右文（序号、章节标题、旁白、时间范围） |
+| `<name>.pptx` | 16:9 演示文稿：封面 + 目录 + 每镜一页（图片 + 旁白，备注含完整口播与时间） |
+| `transcript.md` | 章节表 + 完整文字稿（每镜时间范围与旁白） |
+| `manifest.json` | 机读清单：标题、视频/字幕路径、`chapters[]`、`shots[]`、`findings`、各产物路径 |
+
+`build --artifacts` 会把产物路径写回构建报告的 `artifacts` / `manifest` / `chapters` 字段。
+
+批量构建多个 demo：
+
+```bash
+autodemo build-all templates/explainer/episodes/*/demo.yaml \
+  --work-root out/batch --out-dir out/batch/dist \
+  --burn --artifacts --continue-on-error --json
+```
+
+- 每个 demo 用独立中间目录 `<work-root>/<文件名>`，成片输出到 `<out-dir>/<文件名>.mp4`。
+- 加 `--continue-on-error` 时单个 demo 失败不会中断其余 demo；默认遇错即停，剩余项计入 `summary.skipped`。
+- 汇总报告写到 `<work-root>/build-all-report.json`（或 `--report` 指定路径），`status` 为 `ok` / `partial` / `failed`，任一 demo 失败退出码为 `1`。
+- `summary` 汇总 `total/processed/ok/failed/skipped`、`findings`、`reused_shots`、`total_duration` 与 `pending_review[]`（待审片的 finding，含 `demo/shot_id/code/severity/message`）；`items[]` 保留每个 demo 的状态、退出码、成片、时长、镜头数、复用数、产物与错误。
 
 ## 设计要点
 

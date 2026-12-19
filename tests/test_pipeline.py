@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import http.server
+import io
 import json
 import os
 import subprocess
@@ -1586,8 +1588,23 @@ class McpServerTests(unittest.TestCase):
                 "get_failure_evidence",
                 "diagnose_quality_findings",
                 "rerun_failed_shots",
+                "export_artifacts",
+                "run_build_all",
             },
         )
+
+    def test_export_and_build_all_tools(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = self._write_demo(root)
+            result = mcp_server.export_artifacts(str(demo), work=str(root / "missing"))
+            self.assertEqual(result["exit_code"], 1)
+            self.assertEqual(result["status"], "failed")
+        missing = mcp_server.run_build_all(["no-such-demo.yaml"])
+        self.assertEqual(missing["exit_code"], 2)
+        self.assertEqual(missing["error"]["code"], "VALIDATION")
 
     def test_validate_demo_and_list_shots(self) -> None:
         from autodemo import mcp_server
@@ -1784,6 +1801,387 @@ class ExplainerTemplateTests(unittest.TestCase):
                 " ".join(script.split()),
                 f"script.md 缺少镜头 {shot.id} 的口播稿",
             )
+
+
+class ArtifactExportTests(unittest.TestCase):
+    """M6 多格式产物：封面、关键帧、图文卡片、PPTX、文字稿与 manifest.json。"""
+
+    def _write_demo(self, tmp: Path) -> Path:
+        demo_yaml = tmp / "demo.yaml"
+        demo_yaml.write_text(
+            "demo:\n"
+            "  name: sample-demo\n"
+            "  base_url: http://127.0.0.1:9\n"
+            "shots:\n"
+            "  - id: open\n"
+            "    narration: 第一镜旁白，介绍产品。\n"
+            "    steps:\n"
+            "      - wait: 1\n"
+            "  - id: detail\n"
+            "    narration: 第二镜旁白，展示功能细节。\n"
+            "    steps:\n"
+            "      - wait: 1\n",
+            encoding="utf-8",
+        )
+        return demo_yaml
+
+    def test_export_generates_all_artifacts(self) -> None:
+        from PIL import Image
+        from pptx import Presentation
+
+        from autodemo import artifacts
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demo = load_demo(self._write_demo(tmp))
+            work = tmp / "work"
+            (work / "clips").mkdir(parents=True)
+            video = tmp / "out" / "sample-demo.mp4"
+            video.parent.mkdir()
+            video.write_bytes(b"fake-video")
+            report = {
+                "status": "ok",
+                "demo": "sample-demo",
+                "output": str(video),
+                "srt": str(tmp / "out" / "sample-demo.srt"),
+                "shots": [
+                    {"id": "open", "audio_duration": 2.0, "target_duration": 3.5},
+                    {"id": "detail", "audio_duration": 2.5, "target_duration": 4.0},
+                ],
+                "findings": [
+                    {"severity": "info", "code": "SMOKE", "shot_id": "open", "message": "demo"}
+                ],
+            }
+            (work / "report.json").write_text(
+                json.dumps(report, ensure_ascii=False), encoding="utf-8"
+            )
+            frame_calls: list[tuple[str, float, str]] = []
+
+            def fake_extract(v, at, out):
+                frame_calls.append((Path(v).name, round(at, 3), Path(out).name))
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (1920, 1080), (20, 40, 80)).save(out)
+
+            with (
+                mock.patch.object(artifacts, "ensure_tool", return_value="ffmpeg"),
+                mock.patch.object(artifacts, "_extract_frame", side_effect=fake_extract),
+                mock.patch.object(
+                    artifacts,
+                    "probe_media",
+                    return_value={"duration": 7.5, "has_video": True, "has_audio": True},
+                ),
+            ):
+                result = artifacts.export_artifacts(
+                    demo,
+                    work=work,
+                    out_dir=tmp / "art",
+                    title="样例标题",
+                    subtitle="样例副标题",
+                )
+
+            self.assertEqual(result["status"], "ok")
+            root = tmp / "art"
+            manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["title"], "样例标题")
+            self.assertEqual(manifest["subtitle"], "样例副标题")
+            self.assertEqual(len(manifest["chapters"]), 2)
+            self.assertEqual(manifest["chapters"][0]["title"], "第一镜旁白")
+            self.assertEqual(manifest["chapters"][1]["start"], 3.5)
+            self.assertEqual(manifest["chapters"][1]["end"], 7.5)
+            self.assertEqual(manifest["findings"][0]["code"], "SMOKE")
+            self.assertEqual(manifest["video"]["has_video"], True)
+            for shot in manifest["shots"]:
+                self.assertTrue(Path(shot["keyframe"]).is_file())
+                self.assertTrue(Path(shot["card"]).is_file())
+            with Image.open(root / "cover.png") as cover:
+                self.assertEqual(cover.size, (1920, 1080))
+            with Image.open(root / "cards" / "02-detail.png") as card:
+                self.assertEqual(card.size, (1920, 1080))
+            transcript = (root / "transcript.md").read_text(encoding="utf-8")
+            self.assertIn("第一镜旁白", transcript)
+            self.assertIn("第二镜旁白", transcript)
+
+            prs = Presentation(str(root / "sample-demo.pptx"))
+            self.assertEqual(len(prs.slides), 4)  # 封面 + 目录 + 2 镜头
+            notes = [slide.notes_slide.notes_text_frame.text for slide in prs.slides]
+            self.assertIn("样例标题", notes[0])
+            self.assertIn("第二镜旁白", notes[3])
+            # 关键帧时间：第二镜 start 3.5 + lead 0.5 + audio 2.5 * 0.6 = 5.5
+            self.assertEqual(frame_calls[0], ("sample-demo.mp4", 1.7, "01-open.png"))
+            self.assertEqual(frame_calls[1], ("sample-demo.mp4", 5.5, "02-detail.png"))
+
+    def test_export_falls_back_to_shot_videos_without_report(self) -> None:
+        from PIL import Image
+
+        from autodemo import artifacts
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demo = load_demo(self._write_demo(tmp))
+            work = tmp / "work"
+            shots_dir = work / "shots"
+            shots_dir.mkdir(parents=True)
+            first = shots_dir / "01-open.webm"
+            second = shots_dir / "02-detail.mp4"
+            first.write_bytes(b"a")
+            second.write_bytes(b"b")
+            calls: list[tuple[Path, float]] = []
+
+            def fake_extract(v, at, out):
+                calls.append((Path(v), round(at, 3)))
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (640, 360), (10, 20, 30)).save(out)
+
+            with (
+                mock.patch.object(artifacts, "ensure_tool", return_value="ffmpeg"),
+                mock.patch.object(artifacts, "ffprobe_duration", side_effect=[4.0, 3.0]),
+                mock.patch.object(artifacts, "_extract_frame", side_effect=fake_extract),
+            ):
+                result = artifacts.export_artifacts(demo, work=work, out_dir=tmp / "art")
+
+            self.assertIsNone(result["media"])
+            self.assertEqual(result["chapters"][0]["duration"], 4.0)
+            self.assertEqual(result["chapters"][1]["start"], 4.0)
+            self.assertEqual(result["chapters"][1]["duration"], 3.0)
+            self.assertEqual(calls[0], (first, 2.4))
+            self.assertEqual(calls[1], (second, 1.8))
+
+    def test_export_without_any_media_is_file_error(self) -> None:
+        from autodemo import artifacts
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demo = load_demo(self._write_demo(tmp))
+            with mock.patch.object(artifacts, "ensure_tool", return_value="ffmpeg"):
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    artifacts.export_artifacts(demo, work=tmp / "missing", out_dir=tmp / "art")
+            self.assertIn("autodemo build", str(ctx.exception))
+
+    def test_missing_optional_dependency_is_tool_error(self) -> None:
+        from autodemo import artifacts
+        from autodemo.reporting import classify_error
+
+        with mock.patch.object(artifacts.importlib.util, "find_spec", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                artifacts._require_optional("pptx", "python-pptx", "生成 PPTX 需要")
+        self.assertIn("pip install -e", str(ctx.exception))
+        self.assertEqual(classify_error(ctx.exception), "TOOL")
+
+    def test_export_cli_json_is_clean(self) -> None:
+        from PIL import Image
+
+        from autodemo import artifacts, cli
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demo_yaml = self._write_demo(tmp)
+            work = tmp / "work"
+            work.mkdir()
+            video = tmp / "sample-demo.mp4"
+            video.write_bytes(b"fake")
+            (work / "report.json").write_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "output": str(video),
+                        "shots": [
+                            {"id": "open", "audio_duration": 1.0, "target_duration": 2.0},
+                            {"id": "detail", "audio_duration": 1.0, "target_duration": 2.0},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_extract(v, at, out):
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (320, 180), (10, 20, 30)).save(out)
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(artifacts, "ensure_tool", return_value="ffmpeg"),
+                mock.patch.object(artifacts, "_extract_frame", side_effect=fake_extract),
+                mock.patch.object(
+                    artifacts,
+                    "probe_media",
+                    return_value={"duration": 4.0, "has_video": True, "has_audio": True},
+                ),
+                contextlib.redirect_stdout(out),
+            ):
+                code = cli.main(
+                    [
+                        "export",
+                        str(demo_yaml),
+                        "--work",
+                        str(work),
+                        "--out",
+                        str(tmp / "art"),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["demo"], "sample-demo")
+            self.assertTrue(Path(payload["manifest"]).is_file())
+            self.assertEqual(len(payload["chapters"]), 2)
+
+
+class BuildAllTests(unittest.TestCase):
+    """M6 批量构建：多 demo 聚合报告、--continue-on-error 与退出码。"""
+
+    def _fake_build(self, cli, *, fail_stems: set[str]):
+        def fake_main(argv):
+            demo_path = Path(argv[1])
+            work = Path(argv[argv.index("--work") + 1])
+            report_path = Path(argv[argv.index("--report") + 1])
+            stem = demo_path.stem
+            if stem in fail_stems:
+                cli._write_report(
+                    report_path,
+                    {
+                        "status": "failed",
+                        "demo": stem,
+                        "error": {"code": "TIMEOUT", "message": "boom"},
+                        "shots": [{"id": "open", "status": "failed"}],
+                    },
+                )
+                return 1
+            cli._write_report(
+                report_path,
+                {
+                    "status": "ok",
+                    "demo": stem,
+                    "output": f"dist/{stem}.mp4",
+                    "shots": [
+                        {"id": "open", "video_reused": True, "audio_reused": True},
+                        {"id": "detail", "video_reused": False, "audio_reused": False},
+                    ],
+                    "findings": [
+                        {
+                            "severity": "warn",
+                            "code": "FREEZE_FRAME",
+                            "shot_id": "open",
+                            "message": "frozen",
+                        }
+                    ],
+                    "media": {"duration": 12.5, "has_video": True, "has_audio": True},
+                    "artifacts": {"pptx": f"dist/{stem}-artifacts/{stem}.pptx"},
+                },
+            )
+            return 0
+
+        return fake_main
+
+    def _write_demos(self, tmp: Path) -> None:
+        for name in ("alpha", "beta", "gamma"):
+            (tmp / f"{name}.yaml").write_text(
+                f"demo:\n  name: {name}\n  base_url: http://127.0.0.1:9\nshots: []\n",
+                encoding="utf-8",
+            )
+
+    def test_build_all_continue_on_error_aggregates(self) -> None:
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demos = tmp / "demos"
+            demos.mkdir()
+            self._write_demos(demos)
+            real_main = cli.main
+            argv_seen: list[list[str]] = []
+
+            def fake_main(argv):
+                argv_seen.append(list(argv))
+                return self._fake_build(cli, fail_stems={"beta"})(argv)
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(cli, "main", side_effect=fake_main),
+                contextlib.redirect_stdout(out),
+            ):
+                code = real_main(
+                    [
+                        "build-all",
+                        str(demos),
+                        "--work-root",
+                        str(tmp / "work"),
+                        "--out-dir",
+                        str(tmp / "dist"),
+                        "--artifacts",
+                        "--continue-on-error",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 1)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "partial")
+            self.assertEqual(payload["summary"]["total"], 3)
+            self.assertEqual(payload["summary"]["ok"], 2)
+            self.assertEqual(payload["summary"]["failed"], 1)
+            self.assertEqual(payload["summary"]["findings"], 2)
+            self.assertEqual(payload["summary"]["reused_shots"], 2)
+            self.assertEqual(payload["summary"]["total_duration"], 25.0)
+            self.assertEqual(len(payload["summary"]["pending_review"]), 2)
+            self.assertEqual(payload["summary"]["pending_review"][0]["code"], "FREEZE_FRAME")
+            names = [item["demo"] for item in payload["items"]]
+            self.assertEqual(names, ["alpha", "beta", "gamma"])
+            self.assertEqual(payload["items"][0]["artifacts"]["pptx"], "dist/alpha-artifacts/alpha.pptx")
+            self.assertEqual(payload["items"][1]["error"]["code"], "TIMEOUT")
+            self.assertTrue(all("--artifacts" in argv for argv in argv_seen))
+            self.assertTrue((tmp / "work" / "build-all-report.json").is_file())
+
+    def test_build_all_stops_without_continue_on_error(self) -> None:
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demos = tmp / "demos"
+            demos.mkdir()
+            self._write_demos(demos)
+            real_main = cli.main
+            argv_seen: list[list[str]] = []
+
+            def fake_main(argv):
+                argv_seen.append(list(argv))
+                return self._fake_build(cli, fail_stems={"alpha"})(argv)
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(cli, "main", side_effect=fake_main),
+                contextlib.redirect_stdout(out),
+            ):
+                code = real_main(
+                    [
+                        "build-all",
+                        str(demos),
+                        "--work-root",
+                        str(tmp / "work"),
+                        "--out-dir",
+                        str(tmp / "dist"),
+                        "--burn",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 1)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "failed")
+            self.assertEqual(payload["summary"]["processed"], 1)
+            self.assertEqual(payload["summary"]["skipped"], 2)
+            self.assertEqual(len(argv_seen), 1)
+            self.assertIn("--burn", argv_seen[0])
+            self.assertNotIn("--artifacts", argv_seen[0])
+
+    def test_build_all_missing_demo_is_validation_error(self) -> None:
+        from autodemo import cli
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["build-all", "no-such-demo.yaml", "--json"])
+        self.assertEqual(code, 2)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["error"]["code"], "VALIDATION")
 
 
 if __name__ == "__main__":

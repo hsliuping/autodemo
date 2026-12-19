@@ -30,6 +30,8 @@ def classify_error(exc: BaseException) -> str:
     text = f"{type(exc).__name__}: {exc}".lower()
     if "ffmpeg" in text and ("未找到" in text or "not found" in text):
         return "TOOL"
+    if "python-pptx" in text or "pillow" in text or "可选依赖" in text:
+        return "TOOL"
     if "timeout" in text or "timed out" in text or "超时" in text:
         return "TIMEOUT"
     if any(k in text for k in ("net::err", "err_connection", "err_name_not_resolved", "navigation")):
