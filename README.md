@@ -136,26 +136,30 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo build-all <demo.yaml...>` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
 | `autodemo package <demo.yaml>` | 将构建报告、成片、字幕与多格式产物打成自包含交付包（目录 + zip + manifest + 校验和） |
 | `autodemo distribute <pkg.zip...> --to <dir>` | 将已有交付 zip 复制到分发目录，更新 `distribution.json` 与 `distribution.html` |
+| `autodemo ci <demo.yaml...>` | 产品侧 CI：批量构建、打包、生成 CI 报告/摘要/失败证据包并可选分发 |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
 
 常用参数：
 
 | 参数 | 可用命令 | 作用 |
 | --- | --- | --- |
-| `--context <json>` | `preflight/record/voice/compose/build/export/build-all/package` | 加载外部系统生成的通用上下文和变量 |
+| `--context <json>` | `preflight/record/voice/compose/build/export/build-all/package/ci` | 加载外部系统生成的通用上下文和变量 |
 | `--only <shot-id>` | `record/voice/build` | 只强制重建指定镜头；可重复传入，也可用逗号分隔 |
 | `--force` | `record/voice/build` | 强制重建全部镜头素材 |
-| `--burn` | `build/compose/build-all` | 额外输出硬字幕版本（按 `demo.subtitle` 样式烧录） |
-| `--artifacts` | `build/build-all` | 构建完成后导出多格式产物到 `<out 目录>/<name>-artifacts` |
+| `--burn` | `build/compose/build-all/ci` | 额外输出硬字幕版本（按 `demo.subtitle` 样式烧录）；`ci` 可用 `--no-burn` 关闭 |
+| `--artifacts` | `build/build-all/ci` | 构建完成后导出多格式产物到 `<out 目录>/<name>-artifacts`；`ci` 可用 `--no-artifacts` 关闭 |
 | `--title <文本>` / `--subtitle <文本>` | `build/export/package` | 封面、PPTX 与文字稿的标题/副标题，默认 `demo.name` |
 | `--work <dir>` | `build/compose/export/build-all/package` | 中间产物目录；`compose`/`export` 默认读取 `<work>/shots` 和 `<work>/audio` |
-| `--work-root <dir>` | `build-all` | 批量构建的中间产物根目录，每个 demo 用 `<work-root>/<文件名>`，默认 `build_all` |
-| `--out-dir <dir>` | `build-all/package` | 批量成片输出目录；package 交付包输出目录，默认 `dist` |
+| `--work-root <dir>` | `build-all/ci` | 批量构建的中间产物根目录，每个 demo 用 `<work-root>/<文件名>`；`build-all` 默认 `build_all`，`ci` 默认 `ci_work` |
+| `--out-dir <dir>` | `build-all/package/ci` | 批量成片输出目录；package/ci 交付包输出目录，默认 `dist` |
 | `--continue-on-error` | `build-all` | 某个 demo 失败后继续处理其余 demo（默认遇错即停） |
-| `--report <path>` | `build/export/build-all/package` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json` |
-| `--version <版本>` | `package` | 交付包版本号，默认 `1.0.0` |
-| `--dist-dir <dir>` | `package` | 打包后同时发布到该分发目录并更新 `distribution.json` |
-| `--base-url <URL>` | `package/distribute` | 分发目录对外基础 URL，用于生成下载链接 |
+| `--report <path>` | `build/export/build-all/package/ci` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json`，`ci` 默认 `<work-root>/ci-report.json` |
+| `--version <版本>` | `package/ci` | 交付包版本号；`package` 默认 `1.0.0`，`ci` 默认 `0.1.0-ci` |
+| `--dist-dir <dir>` | `package/ci` | 打包后同时发布到该分发目录并更新 `distribution.json` |
+| `--base-url <URL>` | `package/distribute/ci` | 分发目录对外基础 URL，用于生成下载链接 |
+| `--fail-on-findings` | `ci` | 任一质检 warning/error 即把 CI 标记为失败 |
+| `--summary <path>` | `ci` | CI Markdown 摘要路径，默认 `<work-root>/ci-summary.md` |
+| `--evidence <path>` | `ci` | 失败证据 zip 路径，默认 `<out-dir>/ci-evidence.zip` |
 | `--keyframe-at <0~1>` | `export` | 关键帧取帧位置（镜头旁白时长的比例），默认 `0.6` |
 | `--video <mp4>` | `export` | 指定主视频路径（缺省按报告 `output` → `<work>/<name>.mp4` → `dist/<name>.mp4` 探测） |
 | `--debug` | 全部命令 | 出错时输出完整堆栈 |
@@ -284,6 +288,31 @@ python -m http.server 8080 --directory serve
 - `checksums.sha256` 为逐行 `<sha256>  <相对路径>`（含 `package-manifest.json`），解压后可在包目录执行 `sha256sum -c checksums.sha256` 校验。
 - 分发目录内生成机器可读 `distribution.json`（`kind=autodemo-distribution`、`packages[]`、`latest{name: 最新发布条目}`、`base_url`）和可浏览的 `distribution.html`；设置 `--base-url` 时下载链接为 `<base-url>/<zip文件名>`，否则为相对文件名。
 - 报告状态非 `ok`、版本/名称非法、分发目录索引损坏等校验错误退出码 `2`；缺少报告/成片/交付包等文件错误退出码 `1`；`package` 的 `--json` 输出含 `package_dir/archive/manifest/checksums/entrypoints/chapters/files/sha256/size`（带 `--dist-dir` 时附 `distribution`）。
+
+## 自动化测试与 CI/CD（M10）
+
+仓库自测与 GitHub Actions 使用同一套入口：
+
+```bash
+pip install -e ".[mcp,artifacts]"   # CI 还会安装 ffmpeg 与 Playwright Chromium
+python scripts/ci.py --report ci-report.json
+node --test extension/test/*.test.js
+```
+
+- `scripts/ci.py` 依次执行 Python unittest、Node 扩展测试与示例 demo 冒烟校验，汇总为 `ci-report.json`；任一步失败则退出码 `1`，全部通过退出码 `0`。
+- `.github/workflows/ci.yml` 在 push/PR 时运行 Ubuntu + Windows × Python 3.10/3.11/3.12 矩阵，并上传 CI 报告；`.github/workflows/release.yml` 在 `v*` tag 或手动触发时运行相同自测、构建 wheel 并发布到 GitHub Release。
+
+产品侧 CI 编排可对多个 demo 批量构建、打包并汇总交付情况：
+
+```bash
+autodemo ci demo/a.yaml demo/b.yaml \
+  --context demo/context.json --burn --dist-dir serve \
+  --base-url https://cdn.example.test/demos --json
+```
+
+- 成功 demo 自动调用 `package` 生成 `<out-dir>/packages/<name>-<version>.zip`；失败 demo 收集其 `report.json`、`failure-context.json` 与 `evidence/**`，打包为 `ci-evidence.zip`（附 sha256 与大小）。
+- 产物：`ci-report.json`（`kind=autodemo-ci`，含每 demo 状态、交付包、findings、待审片项与失败清单）、`ci-summary.md`（中文可读摘要）、`ci-evidence.zip`、`distribution.json`/`distribution.html`（带 `--dist-dir` 时）。
+- `--fail-on-findings` 把 warning/error 质检项视为 CI 失败；全部成功退出码 `0`，存在失败退出码 `1`，demo 缺失等校验错误退出码 `2`。MCP 等价工具为 `run_ci`。
 
 ## Windows 桌面应用（platform: win32）
 

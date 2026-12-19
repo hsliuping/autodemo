@@ -16,6 +16,7 @@ from typing import Iterable
 from . import __version__
 from .artifacts import export_artifacts
 from .bundle import DEFAULT_VERSION, distribute_packages, package_demo, publish_package
+from .ci import DEFAULT_VERSION as CI_DEFAULT_VERSION, run_ci
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
@@ -759,6 +760,33 @@ def _distribute(args) -> dict:
     return result
 
 
+def _ci(args) -> dict:
+    result = run_ci(
+        list(args.demos),
+        work_root=args.work_root,
+        out_dir=args.out_dir,
+        version=args.version,
+        context=args.context,
+        burn=args.burn,
+        artifacts=args.artifacts,
+        fail_on_findings=args.fail_on_findings,
+        distribution_dir=args.dist_dir,
+        base_url=args.base_url,
+        report_path=args.report,
+        summary_path=args.summary,
+        evidence_archive=args.evidence,
+    )
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    summary = result["summary"]
+    say(f"[CI] 状态 {result['status']} · 成功 {summary['ok']}/{summary['total']} · 交付包 {summary['packages']}")
+    say(f"[CI] 报告 {result['report']} · 清单 {result['summary_markdown']}")
+    if result.get("evidence_archive"):
+        say(f"[CI] 证据包 {result['evidence_archive']}（SHA-256 {result['evidence_sha256']}）")
+    if args.dist_dir and result.get("distribution"):
+        say(f"[CI] 分发目录 {result['distribution']['dist_dir']} · 页面 {result['distribution']['html']}")
+    return result
+
+
 def _discover_demos(patterns: list[str]) -> list[Path]:
     found: list[Path] = []
     for pattern in patterns:
@@ -1038,6 +1066,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", required=True, help="分发目录（可设为静态文件服务器目录）")
     p.add_argument("--base-url", default=None, help="分发目录对外基础 URL，用于生成下载链接")
     p.set_defaults(func=_distribute)
+
+    p = sub.add_parser(
+        "ci",
+        parents=[common],
+        help="CI 流水线：批量构建并打包 demo，产出 ci-report.json、待修复清单与证据包",
+    )
+    p.add_argument("demos", nargs="+", help="demo.yaml 路径、目录或 glob（可多个）")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.add_argument("--work-root", default="ci_work", help="批量构建中间产物根目录")
+    p.add_argument("--out-dir", default="dist", help="交付包与证据输出目录，默认 dist")
+    p.add_argument("--version", default=CI_DEFAULT_VERSION, help=f"交付包版本号，默认 {CI_DEFAULT_VERSION}")
+    p.add_argument("--no-burn", dest="burn", action="store_false", help="生成软字幕版本")
+    p.add_argument("--no-artifacts", dest="artifacts", action="store_false", help="不打包多格式产物")
+    p.add_argument("--fail-on-findings", action="store_true", help="存在任一质检发现即判 CI 失败")
+    p.add_argument("--dist-dir", default=None, help="将成功交付包发布到该分发目录")
+    p.add_argument("--base-url", default=None, help="分发目录对外基础 URL")
+    p.add_argument("--report", default=None, help="CI 报告 JSON，默认 <work-root>/ci-report.json")
+    p.add_argument("--summary", default=None, help="CI 待修复清单 Markdown，默认 <work-root>/ci-summary.md")
+    p.add_argument("--evidence", default=None, help="失败证据包 zip，默认 <out-dir>/ci-evidence.zip")
+    p.set_defaults(func=_ci)
 
     p = sub.add_parser(
         "build-all",

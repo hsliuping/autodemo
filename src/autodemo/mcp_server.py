@@ -510,6 +510,51 @@ def distribute_deliverables(
     return _run_cli(argv)
 
 
+@mcp.tool(name="run_ci")
+def run_ci_tool(
+    demos: list[str],
+    work_root: str | None = None,
+    out_dir: str | None = None,
+    version: str | None = None,
+    context: str | None = None,
+    burn: bool = True,
+    artifacts: bool = True,
+    fail_on_findings: bool = False,
+    dist_dir: str | None = None,
+    base_url: str | None = None,
+    report: str | None = None,
+    summary: str | None = None,
+    evidence: str | None = None,
+) -> dict:
+    """CI 流水线：批量构建并打包 demo，产出 CI 报告、待修复清单与失败证据包。"""
+    argv = ["ci", *demos]
+    if work_root:
+        argv += ["--work-root", work_root]
+    if out_dir:
+        argv += ["--out-dir", out_dir]
+    if version:
+        argv += ["--version", version]
+    if context:
+        argv += ["--context", context]
+    if not burn:
+        argv.append("--no-burn")
+    if not artifacts:
+        argv.append("--no-artifacts")
+    if fail_on_findings:
+        argv.append("--fail-on-findings")
+    if dist_dir:
+        argv += ["--dist-dir", dist_dir]
+    if base_url:
+        argv += ["--base-url", base_url]
+    if report:
+        argv += ["--report", report]
+    if summary:
+        argv += ["--summary", summary]
+    if evidence:
+        argv += ["--evidence", evidence]
+    return _run_cli(argv)
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodemo-mcp", description="autodemo MCP Server（stdio）")
     parser.add_argument(

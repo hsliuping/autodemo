@@ -1592,6 +1592,7 @@ class McpServerTests(unittest.TestCase):
                 "run_build_all",
                 "package_deliverables",
                 "distribute_deliverables",
+                "run_ci",
             },
         )
 

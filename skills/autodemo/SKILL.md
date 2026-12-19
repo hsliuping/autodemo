@@ -77,6 +77,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 | `rerun_failed_shots` | `autodemo build ... --retry-failed` | 只重跑上次失败镜头 |
 | `package_deliverables` | `autodemo package ...` | 将成片/字幕/报告/多格式产物打成自包含交付包（目录+zip+manifest+校验和+离线页） |
 | `distribute_deliverables` | `autodemo distribute ... --to` | 将交付包 zip 复制到分发目录并更新 `distribution.json`/`distribution.html` |
+| `run_ci` | `autodemo ci ... --json` | 产品侧 CI：批量构建、打包、产出 CI 报告/摘要/失败证据包并可选分发 |
 
 ## 多格式产物与批量交付
 
@@ -116,6 +117,13 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - 产物：`dist/<name>-<version>/` 与 `dist/<name>-<version>.zip`（包内前缀 `<name>-<version>/`），含 `index.html` 离线落地页、`README.md`、`package-manifest.json`（`kind=autodemo-package`，含 entrypoints/files+sha256/chapters/findings/totals）、`checksums.sha256`（可 `sha256sum -c`）、`video/`、`subtitles/`、`report/report.json`、`artifacts/**`。
 - 分发：`autodemo distribute <zip...> --to <dir> [--base-url URL] --json`（MCP `distribute_deliverables`）；复制 zip 并生成/更新 `distribution.json`（`kind=autodemo-distribution`，`packages[]` 按 name+version 去重、`latest{name: 条目}`、`base_url`）与 `distribution.html` 目录页。
 - 退出码：报告非 `ok`/版本或名称非法/分发索引损坏等校验错误为 `2`，缺报告/成片/交付包等文件错误为 `1`；找不到多格式产物时提示先 `export`/`build --artifacts` 或加 `--no-artifacts`。
+
+## 自动化测试与 CI/CD（M10）
+
+- 仓库自测：`python scripts/ci.py --report ci-report.json`（Python unittest + Node 扩展测试 + `examples/example.yaml` 冒烟校验，报告 `kind=autodemo-repo-ci`）。GitHub Actions：`.github/workflows/ci.yml` 在 Ubuntu/Windows × Python 3.10/3.11/3.12 运行；`.github/workflows/release.yml` 在 `v*` tag 跑自测、构建 wheel 并发布 GitHub Release。
+- 产品侧 CI：CLI `autodemo ci <demo.yaml...> [--context c.json] [--work-root ci_work] [--out-dir dist] [--version 0.1.0-ci] [--no-burn] [--no-artifacts] [--fail-on-findings] [--dist-dir serve] [--base-url URL] --json`（MCP `run_ci`）。
+- 成功 demo 自动 `package` 到 `<out-dir>/packages/<name>-<version>.zip`；失败 demo 的 `report.json`/`failure-context.json`/`evidence/**` 汇总进 `ci-evidence.zip`；输出 `ci-report.json`（`kind=autodemo-ci`，含每 demo 状态、交付包、findings、`pending_review`、`failure_checklist`）与 `ci-summary.md`，带 `--dist-dir` 时更新 `distribution.json`/`distribution.html`。
+- 退出码：全部成功 `0`；存在构建/打包失败或 `--fail-on-findings` 命中质检项 `1`；demo 未找到/配置非法等校验错误 `2`。
 
 ## 报告与证据速查
 

@@ -142,6 +142,21 @@
 
 **测试**：新增 `PackageAndDistributionTests`（5 项）：CLI 打包产物布局/entrypoints/包内描述与校验和逐文件校验/HTML 转义、无 artifacts 模式章节派生与缺失产物校验错误（退出码 2）、失败报告/非法版本/缺报告或成片报错及退出码、分发目录 catalog 幂等/`latest`/`--dist-dir` 自动发布/损坏索引报错/缺 zip 退出码 1、MCP 工具注册与调用。全量 95 个 Python 测试与 20 个 Node 测试通过。
 
+## M10（P2）：自动化测试与 CI/CD 集成 ✅ 已完成（2026-12-19）
+
+**依据**：requirements NFR-07 与产品策略要求仓库级自动化测试、CI 多平台验证、tag 发布自动化，以及可批量运行并输出 CI 报告/待修复清单/失败证据包的产品侧 CI 编排。
+
+**改动**
+
+- 新增 `src/autodemo/ci.py`：`run_ci` 复用 `_build_all` 批量构建（默认继续执行其余 demo），对成功 demo 调用 `package_demo` 生成 `<out-dir>/packages/<name>-<version>.zip`；对失败 demo 收集 `report.json`、`failure-context.json` 与 `evidence/**`（无报告时写 `error.json`）打包为 `ci-evidence.zip` 并输出 sha256/大小；汇总 `pending_review`（各报告 findings）与 `failure_checklist{failed_demos,findings,suggested_actions}`；输出 `ci-report.json`（`kind=autodemo-ci`、`schema_version=1`）与中文 `ci-summary.md`；可选 `distribute_packages` 更新分发目录；`--fail-on-findings` 把 warning/error 质检项视为失败；状态为 `ok/partial/failed`，成功退出码 0、存在失败 1、校验错误 2。
+- `cli.py`：新增 `ci <demo.yaml...>` 子命令（`--context/--work-root/--out-dir/--version/--no-burn/--no-artifacts/--fail-on-findings/--dist-dir/--base-url/--report/--summary/--evidence/--json`，默认版本 `0.1.0-ci`）；`mcp_server.py` 新增 `run_ci` 工具（复用 CLI `--json` 链路）。
+- 新增 `scripts/ci.py`：仓库自测入口，依次运行 Python unittest（`PYTHONPATH=src`）、Node 扩展测试（`node --test extension/test/*.test.js`）与 `examples/example.yaml` 冒烟校验，汇总 `ci-report.json`（`kind=autodemo-repo-ci`），支持 `--python-only/--node-only/--skip-smoke/--json`。
+- 新增 `.github/workflows/ci.yml`：push（main/master）/PR/手动触发，Ubuntu 与 Windows × Python 3.10/3.11/3.12 矩阵，安装 ffmpeg、Playwright Chromium 后运行 `scripts/ci.py` 并上传报告。
+- 新增 `.github/workflows/release.yml`：`v*` tag 或手动触发，运行自测、`pip wheel . --no-deps -w dist` 构建 wheel，上传产物并在 tag 推送时发布 GitHub Release。
+- `README.md` / `skills/autodemo/SKILL.md`：补充 `ci` 命令/`run_ci` 工具、参数字典与 M10 自动化测试/CI 用法。
+
+**测试**：新增 `tests/test_ci.py`（7 项）：CI 工作流矩阵/步骤/报告上传、Release 工作流 tag/wheel/GitHub Release 权限与条件、仓库自测脚本报告生成与失败判定、产品 CI 打包成功 demo 与失败证据收集（交付包/分发/落地面转义/摘要/证据 sha256）、`--fail-on-findings` 将 warning 升级为失败、CLI 校验错误与参数传递、MCP `run_ci` 参数拼接、Markdown/HTML 摘要转义。仓库自测 `scripts/ci.py` 实跑通过：全量 102 个 Python 测试（1 项按环境跳过）与 20 个 Node 测试通过，冒烟校验通过。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。
