@@ -12,26 +12,68 @@ import yaml
 from .context import load_context, render_value
 
 SHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-SUPPORTED_ACTIONS = {
+PLATFORMS = {"web", "win32"}
+WEB_ACTIONS = {
     "goto",
     "click",
     "fill",
     "press",
     "hover",
-    "wait",
     "wait_for",
     "scroll",
     "eval",
-    "screenshot",
 }
+SHARED_ACTIONS = {"wait", "screenshot"}
+WIN_ACTIONS = {
+    "win_launch",
+    "win_activate",
+    "win_click",
+    "win_settext",
+    "win_type",
+    "win_hotkey",
+    "win_wait",
+    "win_wait_text",
+    "win_wait_image",
+    "win_scroll",
+    "win_screenshot",
+}
+SUPPORTED_ACTIONS = WEB_ACTIONS | SHARED_ACTIONS | WIN_ACTIONS
 OPTION_KEYS = {"full_page", "wait_until", "timeout"}
 VALID_WAIT_UNTIL = {"commit", "domcontentloaded", "load", "networkidle"}
+WINDOW_KEYS = {"title", "title_re", "class_name", "control_type", "auto_id", "name", "index"}
+TARGET_KEYS = {
+    "name",
+    "title",
+    "title_re",
+    "class_name",
+    "control_type",
+    "auto_id",
+    "index",
+    "text",
+    "image",
+    "x",
+    "y",
+    "threshold",
+    "double",
+    "window",
+    "timeout",
+}
+SIZE_RE = re.compile(r"^\d+x\d+$")
 
 
 @dataclass
 class Viewport:
     width: int = 1920
     height: int = 1080
+
+
+@dataclass
+class DesktopConfig:
+    size: str = "1920x1080"
+    fps: int = 30
+    monitor: int = 0
+    start_delay: float = 0.5
+    stop_delay: float = 0.4
 
 
 @dataclass
@@ -45,7 +87,10 @@ class Shot:
 @dataclass
 class Demo:
     name: str
-    base_url: str
+    base_url: str = ""
+    platform: str = "web"
+    window: dict[str, Any] = field(default_factory=dict)
+    desktop: DesktopConfig = field(default_factory=DesktopConfig)
     viewport: Viewport = field(default_factory=Viewport)
     voice: str = "zh-CN-YunxiNeural"
     rate: str = "+0%"
@@ -78,7 +123,151 @@ def _as_non_negative_number(value: Any, field_name: str, default: float) -> floa
     return float(value)
 
 
-def _validate_steps(steps_raw: Any, location: str) -> list[dict]:
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_window_spec(raw: Any, location: str) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if _non_empty_str(raw):
+        return {"title": raw.strip()}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"{location} 必须是窗口标题字符串或包含 title/class_name 等条件的映射")
+    unknown = [key for key in raw if key not in WINDOW_KEYS]
+    if unknown:
+        raise ValueError(f"{location} 包含未知字段：{', '.join(unknown)}")
+    spec: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key == "index":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{location} 的 index 必须是非负整数")
+            spec[key] = value
+        else:
+            if not _non_empty_str(value):
+                raise ValueError(f"{location} 的 {key} 必须是非空字符串")
+            spec[key] = value.strip()
+    if not spec:
+        raise ValueError(f"{location} 至少需要一个窗口条件")
+    return spec
+
+
+def _validate_target(raw: Any, location: str) -> None:
+    if _non_empty_str(raw):
+        return
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(
+            f"{location} 必须是定位字符串（如 name=登录）或映射（name/control_type/text/image/x+y 等）"
+        )
+    unknown = [key for key in raw if key not in TARGET_KEYS]
+    if unknown:
+        raise ValueError(f"{location} 包含未知字段：{', '.join(unknown)}")
+    if "window" in raw:
+        _validate_window_spec(raw["window"], f"{location}.window")
+    has_xy = "x" in raw or "y" in raw
+    if has_xy and not (_is_number(raw.get("x")) and _is_number(raw.get("y"))):
+        raise ValueError(f"{location} 的坐标定位必须同时提供数字 x 和 y")
+    image = raw.get("image")
+    if image is not None and not _non_empty_str(image):
+        raise ValueError(f"{location} 的 image 必须是非空路径字符串")
+    if "threshold" in raw:
+        threshold = raw["threshold"]
+        if not _is_number(threshold) or not 0 < float(threshold) <= 1:
+            raise ValueError(f"{location} 的 threshold 必须在 (0, 1] 之间")
+    if "double" in raw and not isinstance(raw["double"], bool):
+        raise ValueError(f"{location} 的 double 必须是布尔值")
+    if "timeout" in raw and (
+        isinstance(raw["timeout"], bool) or not _is_number(raw["timeout"]) or raw["timeout"] <= 0
+    ):
+        raise ValueError(f"{location} 的 timeout 必须是正数毫秒")
+    criteria = {"name", "title", "title_re", "class_name", "control_type", "auto_id", "index"}
+    known = has_xy or bool(image) or bool(raw.get("text")) or bool(criteria & set(raw))
+    if not known:
+        raise ValueError(
+            f"{location} 至少需要一个定位条件：name/control_type/auto_id/text/image/x+y"
+        )
+    for key in ("name", "title", "title_re", "class_name", "control_type", "auto_id", "text"):
+        if key in raw and not _non_empty_str(raw[key]):
+            raise ValueError(f"{location} 的 {key} 必须是非空字符串")
+    if "index" in raw and (
+        isinstance(raw["index"], bool) or not isinstance(raw["index"], int) or raw["index"] < 0
+    ):
+        raise ValueError(f"{location} 的 index 必须是非负整数")
+
+
+def _validate_win_action(action: str, value: Any, where: str) -> None:
+    if action == "win_launch":
+        if _non_empty_str(value):
+            return
+        if not isinstance(value, dict) or not _non_empty_str(value.get("path")):
+            raise ValueError(f"{where} 的 win_launch 必须是程序路径字符串或包含 path 的映射")
+        args = value.get("args", [])
+        if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
+            raise ValueError(f"{where} 的 win_launch.args 必须是字符串列表")
+        if "cwd" in value and not _non_empty_str(value["cwd"]):
+            raise ValueError(f"{where} 的 win_launch.cwd 必须是非空字符串")
+        if "wait" in value and (not _is_number(value["wait"]) or value["wait"] < 0):
+            raise ValueError(f"{where} 的 win_launch.wait 必须是非负数字秒数")
+    elif action == "win_activate":
+        _validate_window_spec(value, f"{where} 的 win_activate")
+    elif action == "win_click":
+        _validate_target(value, f"{where} 的 win_click")
+    elif action == "win_settext":
+        if not isinstance(value, dict) or not str(value.get("text", "")).strip():
+            raise ValueError(f"{where} 的 win_settext 必须包含非空 text")
+        if "target" not in value:
+            raise ValueError(f"{where} 的 win_settext 必须包含 target")
+        _validate_target(value["target"], f"{where} 的 win_settext.target")
+        if not isinstance(value.get("text"), str):
+            raise ValueError(f"{where} 的 win_settext.text 必须是字符串")
+    elif action == "win_type":
+        if _non_empty_str(value):
+            return
+        if not isinstance(value, dict) or not isinstance(value.get("text"), str) or not value["text"]:
+            raise ValueError(f"{where} 的 win_type 必须是字符串或包含非空 text 的映射")
+        if "target" in value:
+            _validate_target(value["target"], f"{where} 的 win_type.target")
+    elif action == "win_hotkey":
+        if not _non_empty_str(value):
+            raise ValueError(f"{where} 的 win_hotkey 必须是非空按键组合字符串")
+    elif action == "win_wait":
+        if not _is_number(value) or value < 0:
+            raise ValueError(f"{where} 的 win_wait 必须是非负数字秒数")
+    elif action == "win_wait_text":
+        if _non_empty_str(value):
+            return
+        if not isinstance(value, dict) or not _non_empty_str(value.get("text")):
+            raise ValueError(f"{where} 的 win_wait_text 必须是文本字符串或包含 text 的映射")
+        if "timeout" in value and (not _is_number(value["timeout"]) or value["timeout"] <= 0):
+            raise ValueError(f"{where} 的 win_wait_text.timeout 必须是正数秒")
+    elif action == "win_wait_image":
+        if _non_empty_str(value):
+            return
+        if not isinstance(value, dict) or not _non_empty_str(value.get("image")):
+            raise ValueError(f"{where} 的 win_wait_image 必须是图片路径字符串或包含 image 的映射")
+        if "timeout" in value and (not _is_number(value["timeout"]) or value["timeout"] <= 0):
+            raise ValueError(f"{where} 的 win_wait_image.timeout 必须是正数秒")
+        if "threshold" in value:
+            threshold = value["threshold"]
+            if not _is_number(threshold) or not 0 < float(threshold) <= 1:
+                raise ValueError(f"{where} 的 win_wait_image.threshold 必须在 (0, 1] 之间")
+    elif action == "win_scroll":
+        if not isinstance(value, dict) or not _is_number(value.get("dy")):
+            raise ValueError(f"{where} 的 win_scroll 必须是包含数字 dy 的映射，例如 {{dy: -360}}")
+        if "target" in value:
+            _validate_target(value["target"], f"{where} 的 win_scroll.target")
+    elif action == "win_screenshot":
+        if _non_empty_str(value):
+            return
+        if not isinstance(value, dict) or not _non_empty_str(value.get("path")):
+            raise ValueError(f"{where} 的 win_screenshot 必须是路径字符串或包含 path 的映射")
+
+
+def _validate_steps(steps_raw: Any, location: str, platform: str = "web") -> list[dict]:
     if steps_raw is None:
         return []
     if not isinstance(steps_raw, list):
@@ -115,6 +304,10 @@ def _validate_steps(steps_raw: Any, location: str) -> list[dict]:
             raise ValueError(f"{where} 的 timeout 必须是正数毫秒")
 
         action = actions[0]
+        if platform == "web" and action in WIN_ACTIONS:
+            raise ValueError(f"{where} 的动作 {action} 仅适用于 platform: win32")
+        if platform == "win32" and action in WEB_ACTIONS:
+            raise ValueError(f"{where} 的动作 {action} 仅适用于 platform: web")
         if action in {"click", "press", "hover", "wait_for", "eval", "screenshot"}:
             if not isinstance(step[action], str) or not step[action].strip():
                 raise ValueError(f"{where} 的 {action} 必须是非空字符串")
@@ -134,6 +327,8 @@ def _validate_steps(steps_raw: Any, location: str) -> list[dict]:
         elif action == "scroll":
             if not isinstance(step[action], dict):
                 raise ValueError(f"{where} 的 scroll 必须是映射，例如 {{dy: 400}}")
+        if action in WIN_ACTIONS:
+            _validate_win_action(action, step[action], where)
 
         steps.append(step)
     return steps
@@ -180,9 +375,17 @@ def load_demo(
     if not name or not isinstance(name, str):
         raise ValueError("缺少 demo.name")
 
+    platform = d.get("platform", "web")
+    if platform not in PLATFORMS:
+        raise ValueError(f"demo.platform 必须是：{', '.join(sorted(PLATFORMS))}")
+
     base_url = d.get("base_url")
-    if not base_url or not isinstance(base_url, str):
+    if platform == "web" and (not base_url or not isinstance(base_url, str)):
         raise ValueError("缺少 demo.base_url（可在 YAML 或 --context JSON 中提供）")
+    if base_url is not None and not isinstance(base_url, str):
+        raise ValueError("demo.base_url 必须是字符串")
+    if base_url is None:
+        base_url = ""
 
     shots_raw = data.get("shots") or []
     if not isinstance(shots_raw, list) or not shots_raw:
@@ -196,7 +399,32 @@ def load_demo(
         height=_as_positive_int(vp_raw.get("height"), "viewport.height", Viewport.height),
     )
 
-    setup = _validate_steps(data.get("setup") or [], "setup")
+    window = _validate_window_spec(d.get("window"), "demo.window")
+
+    desktop_raw = d.get("desktop") or {}
+    if not isinstance(desktop_raw, dict):
+        raise ValueError("demo.desktop 必须是映射")
+    size = desktop_raw.get("size", DesktopConfig.size)
+    if not isinstance(size, str) or not SIZE_RE.fullmatch(size) or any(
+        int(part) <= 0 for part in size.split("x")
+    ):
+        raise ValueError("demo.desktop.size 必须是 WxH，例如 1920x1080")
+    monitor = desktop_raw.get("monitor", DesktopConfig.monitor)
+    if isinstance(monitor, bool) or not isinstance(monitor, int) or monitor < 0:
+        raise ValueError("demo.desktop.monitor 必须是非负整数")
+    desktop = DesktopConfig(
+        size=size,
+        fps=_as_positive_int(desktop_raw.get("fps"), "demo.desktop.fps", DesktopConfig.fps),
+        monitor=monitor,
+        start_delay=_as_non_negative_number(
+            desktop_raw.get("start_delay"), "demo.desktop.start_delay", DesktopConfig.start_delay
+        ),
+        stop_delay=_as_non_negative_number(
+            desktop_raw.get("stop_delay"), "demo.desktop.stop_delay", DesktopConfig.stop_delay
+        ),
+    )
+
+    setup = _validate_steps(data.get("setup") or [], "setup", platform)
 
     shots: list[Shot] = []
     seen_ids: set[str] = set()
@@ -226,7 +454,7 @@ def load_demo(
             Shot(
                 id=shot_id,
                 narration=narration.strip(),
-                steps=_validate_steps(raw.get("steps") or [], f"镜头 {shot_id}.steps"),
+                steps=_validate_steps(raw.get("steps") or [], f"镜头 {shot_id}.steps", platform),
                 fresh_context=fresh_context,
             )
         )
@@ -263,6 +491,9 @@ def load_demo(
     return Demo(
         name=str(name),
         base_url=base_url.rstrip("/"),
+        platform=platform,
+        window=window,
+        desktop=desktop,
         viewport=viewport,
         voice=voice,
         rate=rate,

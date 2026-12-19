@@ -271,6 +271,11 @@ def record_shots(
     Existing recordings are reused unless they are explicitly selected or
     ``force=True`` is used without an ``only`` filter.
     """
+    if demo.platform == "win32":
+        from .desktop import record_desktop_shots
+
+        return record_desktop_shots(demo, out_dir, only=only, force=force)
+
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / "_pw"

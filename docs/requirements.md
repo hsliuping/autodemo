@@ -29,7 +29,7 @@
 
 - 不做转场、特效、配乐等艺术加工（留给后期）；
 - 不做实时直播推流；
-- 不做桌面（非浏览器）应用 UI 自动化——`record-screen` 仅是手动操作的录屏兜底；
+- 不做依赖视觉大模型的运行时 UI 重放——桌面自动化必须确定性、可按 YAML 重放（Computer Use 仅离线辅助编写 YAML）；
 - 不做语音识别字幕——字幕来自旁白文本本身，零错字。
 
 ## 3. 用户与场景
@@ -50,6 +50,7 @@
 | FR-7 | CLI：`check / record / voice / compose / build / record-screen` 六命令，中间产物落 `build_demo/` 便于单镜重跑 | ✅ 已实现 |
 | FR-8 | 物理屏幕录制兜底：DXGI 桌面复制优先（ffmpeg ddagrab），回退 gdigrab | ✅ 已实现 |
 | FR-9 | **AI 驱动协议**：资料清单 → YAML 生成规则 → 构建 → 校验 → 审片交接，见执行手册 | ⏳ 执行手册已写，待 AI 执行 |
+| FR-10 | **Windows 桌面应用支持**：`platform: web\|win32`（默认 web）；win32 用 UIA（pywinauto）确定性定位控件，自绘应用回退 OCR 文字锚点（rapidocr/pytesseract）与 OpenCV 模板匹配；桌面动作集 win_launch/win_activate/win_click/win_settext/win_type/win_hotkey/win_wait/win_wait_text/win_wait_image/win_scroll/win_screenshot；透明置顶点击穿透覆盖层绘制光标光环与点击波纹；失败时保存错误截图与可见窗口清单；Computer Use 视觉模型只离线用于编写 YAML，不进入运行时/重放路径；复用配音/字幕/合成与 `record-screen` 捕获 | ✅ 已实现（OCR 引擎为可选依赖，未安装时仅 `win_wait_text` 类动作报友好错误） |
 
 ## 5. 质量需求
 
@@ -72,7 +73,8 @@
 ```
 src/autodemo/
 ├── schema.py      # YAML 加载与校验
-├── record.py      # Playwright 逐镜头录屏
+├── record.py      # Playwright 逐镜头录屏（web）
+├── desktop.py     # Windows 桌面引擎：UIA 定位 / OCR 与模板兜底 / 光标覆盖层 / 屏幕捕获（win32）
 ├── tts.py         # edge-tts 配音
 ├── subtitles.py   # SRT 生成
 ├── compose.py     # ffmpeg 镜头装配 + 拼接 + 烧录
@@ -81,7 +83,7 @@ src/autodemo/
 └── cli.py         # 六个子命令
 ```
 
-已知限制：画面不含鼠标指针；edge-tts 需联网；代码通过语法检查但**尚未端到端实测**（首次 build 报错属预期，优先修工具）。
+已知限制：边缘情况见 README「已知限制」；edge-tts 需联网；桌面 OCR 需另装 rapidocr/pytesseract，桌面录屏捕获物理屏幕（录制期间勿遮挡目标窗口）。
 
 ## 8. 路线图
 

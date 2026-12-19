@@ -90,6 +90,32 @@ def _check(_args) -> None:
             print(f"chromium   检查失败：{exc}")
             print("           请运行: playwright install chromium")
 
+    # Windows 桌面能力为可选项，缺失不影响 Web 流水线。
+    desktop_missing: list[str] = []
+    if importlib.util.find_spec("pywinauto") is None:
+        desktop_missing.append("pywinauto")
+    else:
+        print("pywinauto  OK")
+    if importlib.util.find_spec("PIL") is None:
+        desktop_missing.append("pillow")
+    if importlib.util.find_spec("cv2") is None:
+        desktop_missing.append("opencv-python")
+    if desktop_missing:
+        print("desktop    可选依赖未安装：" + ", ".join(desktop_missing))
+        print("           win32 平台需要: pip install -e \".[desktop]\"")
+    else:
+        ocr_name = "未检测到"
+        for name, module in (("rapidocr", "rapidocr_onnxruntime"), ("pytesseract", "pytesseract")):
+            if importlib.util.find_spec(module) is not None:
+                ocr_name = name
+                break
+        if ocr_name == "未检测到":
+            desktop_missing.append("OCR 引擎")
+            print("desktop    UIA/图像匹配 OK；OCR 未检测到（win_wait_text 不可用）")
+            print("           OCR 支持: pip install rapidocr-onnxruntime 或 pytesseract")
+        else:
+            print(f"desktop    OK（OCR: {ocr_name}）")
+
     if not ok:
         raise SystemExit(1)
     print("全部依赖就绪。")
@@ -176,6 +202,10 @@ def _compose_paths(
     metas: list[dict] = []
     for idx, shot in enumerate(demo.shots, 1):
         video = shots_path / f"{idx:02d}-{shot.id}.webm"
+        if not video.exists():
+            desktop_video = shots_path / f"{idx:02d}-{shot.id}.mp4"
+            if desktop_video.exists():
+                video = desktop_video
         audio = audio_path / f"{idx:02d}-{shot.id}.mp3"
         if not video.exists() or not audio.exists():
             raise FileNotFoundError(f"缺少素材: {video} / {audio}")
@@ -270,6 +300,7 @@ def _build(args) -> dict:
         report = {
             "status": "ok",
             "demo": demo.name,
+            "platform": demo.platform,
             "base_url": demo.base_url,
             "output": str(out.resolve()),
             "srt": str(srt_path.resolve()),
@@ -310,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check", parents=[common], help="检查依赖")
     p.set_defaults(func=_check)
 
-    p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm）")
+    p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm；win32 平台为 mp4）")
     p.add_argument("demo", help="demo.yaml 路径")
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
     p.add_argument("-o", "--out", default="build_demo/shots")

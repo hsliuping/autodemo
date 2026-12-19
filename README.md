@@ -1,6 +1,6 @@
 # autodemo
 
-通用的 Web 产品演示视频流水线：**Playwright 录屏 + edge-tts 配音 + SRT 字幕 + ffmpeg 合成**。
+通用的产品演示视频流水线：**Playwright（Web）/ pywinauto+OCR（Windows 桌面）录屏 + edge-tts 配音 + SRT 字幕 + ffmpeg 合成**。
 
 写一份 YAML（每个镜头 = 操作步骤 + 旁白文本），一条命令产出带配音的 1080p 演示视频和配套字幕文件。试用构建更新后重跑命令即可重出全套视频，画面与操作永远一致。
 
@@ -14,12 +14,12 @@ autodemo 只负责“按确定脚本操作页面并合成视频”，不绑定�
 
 | 环节 | 实现 |
 | --- | --- |
-| 录屏 | Playwright 按 YAML 步骤驱动浏览器，每个镜头独立 webm（支持 `setup` 登录，cookie 全程保留） |
+| 录屏 | Web：Playwright 按 YAML 步骤驱动浏览器，每镜头独立 webm（支持 `setup` 登录，cookie 全程保留）；Windows 桌面：UIA 定位控件、OCR/模板兜底，ffmpeg 物理屏幕捕获，每镜头 mp4 |
 | 配音 | [edge-tts](https://github.com/rany2/edge-tts)（微软神经音色，中文自然）逐镜头生成 mp3，网络抖动自动重试 |
 | 字幕 | 旁白文本按标点切条、按音频时长对齐生成 SRT——文本即字幕，零错字 |
 | 合成 | ffmpeg：每镜显式加入旁白前静音和结尾填充，画面短于旁白自动定格补齐（克隆末帧），长于旁白自动裁剪，统一编码后拼接 |
 | 交接 | 外部数据系统生成 `demo-context.json`，YAML 通过 `{{ variables.key }}`、`{{ env.NAME }}` 引用 |
-| 诊断 | 失败时报告镜头 ID、步骤序号、动作和目标，并保存错误截图与页面 HTML |
+| 诊断 | 失败时报告镜头 ID、步骤序号、动作和目标，并保存错误截图与页面 HTML（桌面平台另附可见窗口清单） |
 
 ## 安装
 
@@ -32,6 +32,9 @@ playwright install chromium
 
 # 3. ffmpeg / ffprobe（Windows 示例）
 winget install Gyan.FFmpeg
+
+# 4.（可选）Windows 桌面平台能力：UIA 控件定位 + OCR/模板兜底
+pip install -e ".[desktop]"
 ```
 
 自检：
@@ -120,9 +123,9 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 
 | 命令 | 作用 |
 | --- | --- |
-| `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts |
+| `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖为可选项） |
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告 |
-| `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm） |
+| `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → 成片） |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
@@ -185,6 +188,55 @@ shots:         # 每个镜头：id + narration + steps
 
 镜头 ID 只能使用字母、数字、下划线和连字符，并且在同一个 YAML 中必须唯一。
 
+## Windows 桌面应用（platform: win32）
+
+设置 `demo.platform: win32` 后，`setup` 与 `shots.steps` 使用桌面动作集，录制改为 ffmpeg 物理屏幕捕获（ddagrab，回退 gdigrab），其余配音/字幕/合成环节完全不变。无需 `base_url`。
+
+```yaml
+demo:
+  name: notepad-demo
+  platform: win32
+  window: {class_name: Notepad, title_re: "^无标题.*"}   # 默认目标窗口
+  desktop: {size: "1920x1080", fps: 30, monitor: 0}       # 录屏参数
+shots:
+  - id: type
+    narration: 在记事本里输入文字。
+    steps:
+      - win_launch: notepad.exe
+      - win_activate: {class_name: Notepad, title_re: "^无标题.*"}
+      - win_type: {target: {control_type: Document}, text: "autodemo desktop demo"}
+      - win_screenshot: assets/notepad.png
+```
+
+桌面动作：
+
+| 动作 | 写法 |
+| --- | --- |
+| 启动程序 | `- win_launch: notepad.exe` 或 `{path: ..., args: [...], wait: 1}`（录制结束时自动关闭由其启动的进程） |
+| 激活窗口 | `- win_activate: {title: ..., class_name: ..., title_re: ...}` 或标题字符串 |
+| 点击控件 | `- win_click: {name: 登录, control_type: Button}` |
+| 设置文本 | `- win_settext: {target: {auto_id: "1001"}, text: "demo.txt"}`（需 UIA 控件） |
+| 键入文本 | `- win_type: "hello"` 或 `{target: {...}, text: "..."}`（先聚焦再键入） |
+| 组合键 | `- win_hotkey: ctrl+s`（也支持 `alt`/`shift`/`win`） |
+| 等待秒数 | `- wait: 2`（与 Web 共用；`win_wait` 为别名） |
+| 等待文字出现 | `- win_wait_text: {text: 另存为, timeout: 10}`（OCR） |
+| 等待图片出现 | `- win_wait_image: {image: assets/logo.png, timeout: 10}`（模板匹配） |
+| 滚动 | `- win_scroll: {dy: -360}` 或 `{dy: ..., target: {...}}` |
+| 截图存档 | `- win_screenshot: assets/step1.png` |
+
+定位目标（`win_click`/`win_type` 的 `target` 等）支持四种形式：
+
+1. **UIA 控件**（首选，确定性最高）：`name` / `title` / `title_re` / `class_name` / `control_type` / `auto_id` / `index`，可用 `window` 指定宿主窗口；也可用速记字符串 `"name=登录,control_type=Button"`。
+2. **OCR 文字锚点**：`{text: 保存}`——截屏后 OCR 找到文字并点击其中心，用于自绘控件。
+3. **模板图片锚点**：`{image: assets/toolbar.png, threshold: 0.9}`——OpenCV 模板匹配。
+4. **屏幕坐标**：`{x: 960, y: 540}`——最后的兜底。
+
+`cursor_highlight` 同样适用于桌面：一个置顶透明的点击穿透悬浮层在真实屏幕上绘制光环和点击波纹（Win11 默认音效/系统光标不受影响）。
+
+**与 Computer Use 的关系**：运行时路径完全确定性——每一步都由 YAML 驱动（UIA/OCR/模板），不调用任何视觉大模型，重跑即可重出画面。Computer Use（视觉模型）只建议离线用于**编写** YAML：截一张应用截图让模型提出候选控件/锚点，人工在真机上验证后固化进 YAML。
+
+`autodemo check` 会报告桌面依赖（pywinauto / pillow / opencv-python）与 OCR 后端（rapidocr 或 pytesseract）的就绪情况；缺失不影响 Web 流水线。
+
 ## 构建报告
 
 成功时 `build_demo/report.json` 示例字段：
@@ -220,11 +272,12 @@ shots:         # 每个镜头：id + narration + steps
 
 ## 已知限制
 
-- 鼠标高亮是注入页面的轻量光环/点击波纹，不是操作系统真实光标；复杂桌面应用仍需后期放大框或 `record-screen`。
+- 鼠标高亮（Web 注入层 / 桌面置顶悬浮层）是轻量光环与点击波纹，不是操作系统真实光标。
 - edge-tts 需要联网（微软免费服务），偶发限频时可单镜重跑 `voice --only <id>`。
 - 当前字幕按字符数比例分配时间，尚未使用 edge-tts 词级时间边界。
 - 不内置数据生成、业务断言、页面选择器自愈或 AI Agent 规划循环。
-- 桌面（非浏览器）应用请用 `record-screen` 手动操作录制，再用 `voice`/`compose` 拼配音字幕。
+- 桌面平台依赖 Windows UIA：WPF/WinForms/Qt/大部分原生应用可直接定位；完全自绘或无 UIA 树的应用需改用 OCR 文字锚点或模板图片；OCR 需要 rapidocr/pytesseract，模板锚点需要人工截取素材图。
+- 桌面录屏捕获物理屏幕，录制期间不要移动窗口或遮挡目标应用；多显示器用 `desktop.monitor` 指定。
 
 ## License
 

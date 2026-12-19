@@ -506,5 +506,340 @@ class PlaywrightRecordingTests(unittest.TestCase):
             thread.join(timeout=2)
 
 
+class DesktopSchemaTests(unittest.TestCase):
+    def _load(self, yaml_text: str):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            demo_yaml = Path(tmp) / "demo.yaml"
+            demo_yaml.write_text(yaml_text, encoding="utf-8")
+            return load_demo(demo_yaml)
+
+    def test_win32_demo_loads_without_base_url(self) -> None:
+        demo = self._load(
+            """
+demo:
+  name: notepad-demo
+  platform: win32
+  window: "无标题 - 记事本"
+  desktop: {size: "1280x720", fps: 24, monitor: 0, start_delay: 0.2}
+shots:
+  - id: type
+    narration: 在记事本里输入文字。
+    steps:
+      - win_launch: notepad.exe
+      - win_activate: {title: "无标题 - 记事本", class_name: Notepad}
+      - win_settext: {target: {control_type: Edit, auto_id: "15"}, text: "hello"}
+      - win_type: {text: " - demo"}
+      - win_hotkey: ctrl+s
+      - win_wait: 0.5
+""",
+        )
+        self.assertEqual(demo.platform, "win32")
+        self.assertEqual(demo.base_url, "")
+        self.assertEqual(demo.window, {"title": "无标题 - 记事本"})
+        self.assertEqual(demo.desktop.size, "1280x720")
+        self.assertEqual(demo.desktop.fps, 24)
+        self.assertEqual(demo.desktop.start_delay, 0.2)
+        self.assertEqual(len(demo.shots[0].steps), 6)
+
+    def test_web_demo_still_requires_base_url(self) -> None:
+        with self.assertRaises(ValueError):
+            self._load(
+                """
+demo: {name: sample}
+shots:
+  - {id: one, narration: 旁白}
+"""
+            )
+
+    def test_platform_action_sets_are_enforced(self) -> None:
+        with self.assertRaises(ValueError):
+            self._load(
+                """
+demo: {name: sample, base_url: "http://example.test"}
+shots:
+  - id: one
+    narration: 旁白
+    steps:
+      - win_click: {name: 登录, control_type: Button}
+"""
+            )
+        with self.assertRaises(ValueError):
+            self._load(
+                """
+demo: {name: sample, platform: win32}
+shots:
+  - id: one
+    narration: 旁白
+    steps:
+      - goto: /dashboard
+"""
+            )
+
+    def test_invalid_win_actions_are_rejected(self) -> None:
+        cases = [
+            "- win_click: {double: true}",
+            "- win_click: {x: 10}",
+            "- win_click: {name: 登录, threshold: 2}",
+            "- win_scroll: {dy: fast}",
+            "- win_hotkey: ''",
+            "- win_wait_text: {text: ''}",
+            "- win_wait_image: {image: a.png, timeout: 0}",
+            "- win_launch: {args: []}",
+            "- win_screenshot: {path: ''}",
+        ]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self._load(
+                    f"""
+demo: {{name: sample, platform: win32}}
+shots:
+  - id: one
+    narration: 旁白
+    steps:
+      {case}
+"""
+                )
+
+    def test_desktop_options_are_validated(self) -> None:
+        for bad in ("1920", "abcx1080", "0x1080"):
+            with self.subTest(size=bad), self.assertRaises(ValueError):
+                self._load(
+                    f"""
+demo: {{name: sample, platform: win32, desktop: {{size: "{bad}"}}}}
+shots:
+  - {{id: one, narration: 旁白}}
+"""
+                )
+
+    def test_unknown_platform_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self._load(
+                """
+demo: {name: sample, platform: linux, base_url: "http://example.test"}
+shots:
+  - {id: one, narration: 旁白}
+"""
+            )
+
+
+class _FakeElement:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.focused = False
+        rect = mock.Mock()
+        rect.left, rect.top, rect.right, rect.bottom = 100, 200, 140, 220
+        self._rect = rect
+
+    def rectangle(self):
+        return self._rect
+
+    def set_focus(self) -> None:
+        self.focused = True
+
+
+class _FakeDriver:
+    def __init__(self) -> None:
+        self.calls: list = []
+        self.element = _FakeElement("button")
+
+    def window(self, spec, timeout_ms):
+        self.calls.append(("window", spec, timeout_ms))
+        return mock.Mock(rectangle=lambda: self.element.rectangle())
+
+    def activate_window(self, spec, timeout_ms):
+        self.calls.append(("activate", spec, timeout_ms))
+
+    def find_element(self, window_spec, target, timeout_ms):
+        self.calls.append(("find", window_spec, {k: v for k, v in target.items() if k != "timeout"}))
+        return self.element
+
+    def click_element(self, element):
+        self.calls.append(("click_element", element.name))
+
+    def set_text(self, element, text):
+        self.calls.append(("set_text", element.name, text))
+
+    def type_text(self, text):
+        self.calls.append(("type_text", text))
+
+    def send_hotkey(self, sequence):
+        self.calls.append(("hotkey", sequence))
+
+    def scroll(self, dy, x, y):
+        self.calls.append(("scroll", dy, x, y))
+
+
+class _FakeOverlay:
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+        self.started = self.stopped = False
+        self.hidden = self.shown = 0
+
+    def start(self):
+        self.started = True
+        return True
+
+    def stop(self):
+        self.stopped = True
+
+    def move_to(self, x, y):
+        pass
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+
+    def hide(self):
+        self.hidden += 1
+
+    def show(self):
+        self.shown += 1
+
+
+class _FakeImage:
+    size = (1920, 1080)
+
+    def __init__(self, saved: list | None = None) -> None:
+        self.saved = saved if saved is not None else []
+
+    def save(self, path: str) -> None:
+        self.saved.append(path)
+        Path(path).write_bytes(b"png")
+
+
+class DesktopEngineTests(unittest.TestCase):
+    def _session(self, ocr_items=None, match_point=None):
+        from autodemo.desktop import DesktopSession
+
+        demo = Demo(name="d", platform="win32", window={"title": "记事本"}, cursor_highlight=False)
+        driver = _FakeDriver()
+        overlay = _FakeOverlay()
+        clicks: list[tuple[int, int]] = []
+        saved: list[str] = []
+        session = DesktopSession(
+            demo,
+            driver=driver,
+            overlay=overlay,
+            capture=lambda: _FakeImage(saved),
+            recognize=lambda _image: ocr_items or [],
+            match=lambda _image, _path, _threshold: match_point,
+            mouse_click=lambda x, y: clicks.append((x, y)),
+            log=lambda _msg: None,
+        )
+        return session, driver, overlay, clicks, saved
+
+    def test_hotkey_and_target_normalization(self) -> None:
+        from autodemo.desktop import normalize_hotkey, parse_target
+
+        self.assertEqual(normalize_hotkey("ctrl+s"), "^s")
+        self.assertEqual(normalize_hotkey("Ctrl+Shift+S"), "^+s")
+        self.assertEqual(normalize_hotkey("alt+f4"), "%f4")
+        self.assertEqual(normalize_hotkey("win+e"), "{WIN}e")
+        with self.assertRaises(ValueError):
+            normalize_hotkey("ctrl+")
+        self.assertEqual(
+            parse_target("name=登录,control_type=Button"),
+            {"name": "登录", "control_type": "Button"},
+        )
+        self.assertEqual(parse_target({"window": "主窗口", "auto_id": "btn"})["window"], {"title": "主窗口"})
+
+    def test_uia_steps_execute_with_criteria_and_cursor_overlay(self) -> None:
+        session, driver, overlay, clicks, _saved = self._session()
+        with session:
+            session.execute(
+                [
+                    {"win_activate": {"title": "记事本"}},
+                    {"win_click": {"name": "开始", "control_type": "Button"}},
+                    {"win_settext": {"target": {"control_type": "Edit"}, "text": "hello"}},
+                    {"win_type": {"target": {"name": "编辑区"}, "text": "!"}},
+                    {"win_hotkey": "ctrl+s"},
+                    {"win_scroll": {"dy": -360}},
+                    {"win_wait": 0},
+                ],
+                "shot1",
+            )
+        self.assertTrue(overlay.started and overlay.stopped)
+        self.assertIn(("activate", {"title": "记事本"}, 10000.0), driver.calls)
+        self.assertIn(("find", {"title": "记事本"}, {"name": "开始", "control_type": "Button"}), driver.calls)
+        self.assertIn(("click_element", "button"), driver.calls)
+        self.assertIn(("set_text", "button", "hello"), driver.calls)
+        self.assertIn(("type_text", "!"), driver.calls)
+        self.assertIn(("hotkey", "^s"), driver.calls)
+        self.assertEqual(overlay.clicks[0], (120, 210))
+        self.assertTrue(any(call[0] == "scroll" and call[1] == -360 for call in driver.calls))
+        self.assertEqual(clicks, [])
+
+    def test_ocr_text_anchor_click_and_wait(self) -> None:
+        session, _driver, overlay, clicks, _saved = self._session(
+            ocr_items=[("保存(S)", (300, 400, 380, 440))]
+        )
+        with session:
+            session.execute(
+                [
+                    {"win_click": {"text": "保存", "timeout": 500}},
+                    {"win_wait_text": {"text": "保存", "timeout": 1}},
+                ],
+                "ocr",
+            )
+        self.assertEqual(clicks, [(340, 420)])
+        self.assertEqual(overlay.clicks[-1], (340, 420))
+
+        session, _driver, _overlay, clicks, _saved = self._session(ocr_items=[("文件", (0, 0, 40, 20))])
+        with session, self.assertRaises(RuntimeError) as ctx:
+            session.execute([{"win_wait_text": {"text": "不存在", "timeout": 0.05}}], "ocr2")
+        self.assertIn("镜头 ocr2 第 1 步失败", str(ctx.exception))
+        self.assertIn("win_wait_text", str(ctx.exception))
+
+    def test_image_anchor_and_timeout_error(self) -> None:
+        session, _driver, _overlay, clicks, _saved = self._session(match_point=(500, 600))
+        with session:
+            session.execute(
+                [
+                    {"win_wait_image": {"image": "logo.png", "timeout": 0.5}},
+                    {"win_click": {"image": "logo.png", "threshold": 0.8, "timeout": 500}},
+                ],
+                "img",
+            )
+        self.assertEqual(clicks, [(500, 600)])
+
+        session, *_ = self._session(match_point=None)
+        with session, self.assertRaises(RuntimeError) as ctx:
+            session.execute([{"win_wait_image": {"image": "none.png", "timeout": 0.05}}], "img2")
+        self.assertIn("模板图片超时", str(ctx.exception))
+
+    def test_point_click_screenshot_and_settext_requires_uia(self) -> None:
+        session, driver, overlay, clicks, saved = self._session()
+        with session:
+            session.execute(
+                [
+                    {"win_click": {"x": 10, "y": 20}},
+                    {"win_screenshot": "out/sub/step.png"},
+                ],
+                "misc",
+            )
+        self.assertEqual(clicks, [(10, 20)])
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].endswith("step.png"))
+        self.assertEqual((overlay.hidden, overlay.shown), (1, 1))
+        with self.assertRaises(RuntimeError):
+            session.execute([{"win_settext": {"target": {"text": "输入框"}, "text": "a"}}], "bad")
+
+    def test_desktop_reuse_skips_recording_when_files_exist(self) -> None:
+        from autodemo.desktop import record_desktop_shots
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            shots_dir = Path(tmp)
+            (shots_dir / "01-one.mp4").write_bytes(b"video")
+            demo = Demo(
+                name="d",
+                platform="win32",
+                headless=True,
+                shots=[Shot(id="one", narration="旁白", steps=[{"wait": 0}])],
+            )
+            artifacts = record_desktop_shots(demo, shots_dir)
+            self.assertEqual(len(artifacts), 1)
+            self.assertTrue(artifacts[0].reused)
+            self.assertEqual(artifacts[0].path.name, "01-one.mp4")
+
+
 if __name__ == "__main__":
     unittest.main()
