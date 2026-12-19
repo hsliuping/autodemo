@@ -12,6 +12,7 @@ import ctypes
 import ctypes.wintypes
 import importlib.util
 import queue
+import shutil
 import subprocess
 import threading
 import time
@@ -19,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .av import ffmpeg_version
+from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .record import RecordedShot
 from .schema import Demo, Shot
 
@@ -770,10 +773,17 @@ class DesktopSession:
 
     # -- recording ---------------------------------------------------------
 
-    def capture_failure(self, out_dir: Path, stem: str) -> None:
+    def capture_failure(
+        self, out_dir: Path, stem: str, evidence_root: Path | None = None
+    ) -> None:
+        evidence = (evidence_root or out_dir / "evidence") / stem
         try:
             image = self.capture()
-            image.save(str(out_dir / f"{stem}.error.png"))
+            png = out_dir / f"{stem}.error.png"
+            image.save(str(png))
+            evidence.mkdir(parents=True, exist_ok=True)
+            if png.exists():
+                shutil.copy2(png, evidence / "error.png")
         except Exception:
             pass
         try:
@@ -783,9 +793,19 @@ class DesktopSession:
                     f"  {info.title}  class={info.class_name}  "
                     f"rect=({info.left},{info.top},{info.right},{info.bottom})"
                 )
-            (out_dir / f"{stem}.error.txt").write_text("\n".join(lines), encoding="utf-8")
+            text = "\n".join(lines)
+            (out_dir / f"{stem}.error.txt").write_text(text, encoding="utf-8")
+            evidence.mkdir(parents=True, exist_ok=True)
+            (evidence / "windows.txt").write_text(text, encoding="utf-8")
         except Exception:
             pass
+        ffmpeg_log = out_dir / f"{stem}.log"
+        if ffmpeg_log.exists():
+            try:
+                evidence.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ffmpeg_log, evidence / "ffmpeg.log")
+            except Exception:
+                pass
 
     def record_shot(
         self,
@@ -862,10 +882,12 @@ def record_desktop_shots(
     out_dir: str | Path,
     only: list[str] | None = None,
     force: bool = False,
+    evidence_dir: str | Path | None = None,
 ) -> list[RecordedShot]:
     """Record one desktop mp4 per shot, mirroring the web pipeline contract."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    evidence_root = Path(evidence_dir) if evidence_dir else out / "evidence"
 
     only_set = set(only) if only is not None else None
     if only_set is not None:
@@ -875,14 +897,21 @@ def record_desktop_shots(
             raise ValueError(f"--only 包含 YAML 中不存在的镜头 id: {', '.join(unknown)}")
 
     artifacts: list[RecordedShot] = []
-    pending: list[tuple[int, Shot, Path]] = []
+    pending: list[tuple[int, Shot, Path, dict]] = []
+    ff_version = ffmpeg_version()
     for idx, shot in enumerate(demo.shots, 1):
         dest = out / f"{idx:02d}-{shot.id}.mp4"
+        key = artifact_key(demo, shot, ffmpeg_version=ff_version)
         selected = only_set is not None and shot.id in only_set
-        should_record = selected or (only_set is None and force) or not dest.exists()
+        if selected or (only_set is None and force):
+            should_record = True
+        else:
+            should_record = not is_reusable(dest, key)
+            if not should_record:
+                mark_reused(dest, key)
         artifacts.append(RecordedShot(index=idx, id=shot.id, path=dest, reused=not should_record))
         if should_record:
-            pending.append((idx, shot, dest))
+            pending.append((idx, shot, dest, key))
 
     if not pending:
         print("[录制] 所有镜头素材均已存在，跳过桌面录制")
@@ -894,16 +923,17 @@ def record_desktop_shots(
             try:
                 session.execute(demo.setup, "setup")
             except Exception:
-                session.capture_failure(out, "setup")
+                session.capture_failure(out, "setup", evidence_root=evidence_root)
                 raise
-        for idx, shot, dest in pending:
+        for idx, shot, dest, key in pending:
             print(f"[录制] {idx}/{len(demo.shots)} {shot.id}")
             stem = f"{idx:02d}-{shot.id}"
             try:
                 session.record_shot(shot, dest)
             except Exception:
-                session.capture_failure(out, stem)
+                session.capture_failure(out, stem, evidence_root=evidence_root)
                 raise
+            write_meta(dest, key)
             for suffix in (".error.png", ".error.txt"):
                 (out / f"{stem}{suffix}").unlink(missing_ok=True)
 

@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from .context import load_context, render_value
+from .qc import QualityConfig
 
 SHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 PLATFORMS = {"web", "win32"}
@@ -59,6 +60,15 @@ TARGET_KEYS = {
     "timeout",
 }
 SIZE_RE = re.compile(r"^\d+x\d+$")
+QUALITY_KEYS = {
+    "min_text_length",
+    "blank_pixel_stddev",
+    "allow_blank_selectors",
+    "black_frame_ratio",
+    "min_black_duration",
+    "silence_ratio",
+    "min_silence_duration",
+}
 
 
 @dataclass
@@ -105,6 +115,7 @@ class Demo:
     setup: list[dict] = field(default_factory=list)   # run once, not exported
     shots: list[Shot] = field(default_factory=list)
     variables: dict[str, Any] = field(default_factory=dict)
+    quality: QualityConfig = field(default_factory=QualityConfig)
 
 
 def _as_positive_int(value: Any, field_name: str, default: int) -> int:
@@ -125,6 +136,14 @@ def _as_non_negative_number(value: Any, field_name: str, default: float) -> floa
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_unit_ratio(value: Any, field_name: str, default: float) -> float:
+    if value is None:
+        return default
+    if not _is_number(value) or not 0 < float(value) <= 1:
+        raise ValueError(f"{field_name} 必须在 (0, 1] 之间")
+    return float(value)
 
 
 def _non_empty_str(value: Any) -> bool:
@@ -488,6 +507,51 @@ def load_demo(
     if not isinstance(block_external, bool):
         raise ValueError("demo.block_external 必须是布尔值 true/false")
 
+    quality_raw = d.get("quality") or {}
+    if not isinstance(quality_raw, dict):
+        raise ValueError("demo.quality 必须是映射")
+    unknown_quality = [key for key in quality_raw if key not in QUALITY_KEYS]
+    if unknown_quality:
+        raise ValueError(f"demo.quality 包含未知字段：{', '.join(unknown_quality)}")
+    allow_blank_raw = quality_raw.get("allow_blank_selectors", [])
+    if not isinstance(allow_blank_raw, list) or any(
+        not isinstance(item, str) or not item.strip() for item in allow_blank_raw
+    ):
+        raise ValueError("demo.quality.allow_blank_selectors 必须是非空 CSS 选择器字符串列表")
+    quality = QualityConfig(
+        min_text_length=_as_positive_int(
+            quality_raw.get("min_text_length"),
+            "demo.quality.min_text_length",
+            QualityConfig.min_text_length,
+        ),
+        blank_pixel_stddev=_as_non_negative_number(
+            quality_raw.get("blank_pixel_stddev"),
+            "demo.quality.blank_pixel_stddev",
+            QualityConfig.blank_pixel_stddev,
+        ),
+        allow_blank_selectors=[item.strip() for item in allow_blank_raw],
+        black_frame_ratio=_as_unit_ratio(
+            quality_raw.get("black_frame_ratio"),
+            "demo.quality.black_frame_ratio",
+            QualityConfig.black_frame_ratio,
+        ),
+        min_black_duration=_as_non_negative_number(
+            quality_raw.get("min_black_duration"),
+            "demo.quality.min_black_duration",
+            QualityConfig.min_black_duration,
+        ),
+        silence_ratio=_as_unit_ratio(
+            quality_raw.get("silence_ratio"),
+            "demo.quality.silence_ratio",
+            QualityConfig.silence_ratio,
+        ),
+        min_silence_duration=_as_non_negative_number(
+            quality_raw.get("min_silence_duration"),
+            "demo.quality.min_silence_duration",
+            QualityConfig.min_silence_duration,
+        ),
+    )
+
     return Demo(
         name=str(name),
         base_url=base_url.rstrip("/"),
@@ -512,4 +576,5 @@ def load_demo(
         setup=setup,
         shots=shots,
         variables=variables,
+        quality=quality,
     )

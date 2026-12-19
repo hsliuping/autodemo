@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Iterable
 
 from . import __version__
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
+from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, concat_clips
+from .qc import check_video_quality
+from .reporting import classify_error, write_failure_context, write_report
 from .schema import Demo, load_demo
 from .screen import record_screen
 from .subtitles import build_srt, split_chunks
@@ -43,35 +47,44 @@ def _output_paths(args: argparse.Namespace, demo: Demo) -> tuple[Path, Path, Pat
 
 
 def _write_report(path: Path, report: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_report(path, report)
 
 
 def _check(_args) -> None:
     ok = True
+    checks: list[dict] = []
+
+    def record(name: str, passed: bool, detail: str, *, optional: bool = False) -> None:
+        nonlocal ok
+        if not passed and not optional:
+            ok = False
+        checks.append({"name": name, "ok": passed, "optional": optional, "detail": detail})
 
     ffmpeg_path = resolve_tool("ffmpeg")
     ffprobe_path = resolve_tool("ffprobe")
     if ffmpeg_path:
         print(f"ffmpeg     OK  {ffmpeg_path}")
+        record("ffmpeg", True, str(ffmpeg_path))
     else:
-        ok = False
         print("ffmpeg     未安装（winget install Gyan.FFmpeg）")
+        record("ffmpeg", False, "未安装（winget install Gyan.FFmpeg）")
     if ffprobe_path:
         print(f"ffprobe    OK  {ffprobe_path}")
+        record("ffprobe", True, str(ffprobe_path))
     else:
-        ok = False
         print("ffprobe    未安装（随 ffmpeg 一起安装）")
+        record("ffprobe", False, "未安装（随 ffmpeg 一起安装）")
 
     if importlib.util.find_spec("edge_tts") is None:
-        ok = False
         print("edge-tts   未安装（pip install -e . 应已包含）")
+        record("edge-tts", False, "未安装（pip install -e . 应已包含）")
     else:
         print("edge-tts   OK")
+        record("edge-tts", True, "OK")
 
     if importlib.util.find_spec("playwright") is None:
-        ok = False
         print("playwright 未安装（pip install -e . 应已包含）")
+        record("playwright", False, "未安装（pip install -e . 应已包含）")
     else:
         print("playwright OK")
         try:
@@ -81,14 +94,17 @@ def _check(_args) -> None:
                 chromium = Path(p.chromium.executable_path)
             if chromium.exists():
                 print(f"chromium   OK  {chromium}")
+                record("playwright", True, "OK")
+                record("chromium", True, str(chromium))
             else:
-                ok = False
                 print(f"chromium   未安装：{chromium}")
                 print("           请运行: playwright install chromium")
+                record("playwright", True, "OK")
+                record("chromium", False, f"未安装：{chromium}；请运行: playwright install chromium")
         except Exception as exc:
-            ok = False
             print(f"chromium   检查失败：{exc}")
             print("           请运行: playwright install chromium")
+            record("chromium", False, f"检查失败：{exc}；请运行: playwright install chromium")
 
     # Windows 桌面能力为可选项，缺失不影响 Web 流水线。
     desktop_missing: list[str] = []
@@ -103,6 +119,7 @@ def _check(_args) -> None:
     if desktop_missing:
         print("desktop    可选依赖未安装：" + ", ".join(desktop_missing))
         print("           win32 平台需要: pip install -e \".[desktop]\"")
+        record("desktop", False, "可选依赖未安装：" + ", ".join(desktop_missing), optional=True)
     else:
         ocr_name = "未检测到"
         for name, module in (("rapidocr", "rapidocr_onnxruntime"), ("pytesseract", "pytesseract")):
@@ -110,25 +127,62 @@ def _check(_args) -> None:
                 ocr_name = name
                 break
         if ocr_name == "未检测到":
-            desktop_missing.append("OCR 引擎")
             print("desktop    UIA/图像匹配 OK；OCR 未检测到（win_wait_text 不可用）")
             print("           OCR 支持: pip install rapidocr-onnxruntime 或 pytesseract")
+            record("desktop", True, "UIA/图像匹配 OK；OCR 未检测到（win_wait_text 不可用）", optional=True)
+            record("ocr", False, "未检测到；pip install rapidocr-onnxruntime 或 pytesseract", optional=True)
         else:
             print(f"desktop    OK（OCR: {ocr_name}）")
+            record("desktop", True, f"OK（OCR: {ocr_name}）", optional=True)
+            record("ocr", True, ocr_name, optional=True)
 
+    report = {"status": "ok" if ok else "failed", "checks": checks}
+    if getattr(_args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if not ok:
+            raise SystemExit(1)
+        return
     if not ok:
         raise SystemExit(1)
     print("全部依赖就绪。")
 
 
-def _record(args) -> list:
+def _record_run(args) -> tuple[Demo, list]:
     demo = load_demo(args.demo, args.context)
     only = _parse_only(args.only)
     _validate_only(demo, only)
 
     from .record import record_shots
 
-    return record_shots(demo, args.out, only=only, force=args.force)
+    recordings = record_shots(
+        demo,
+        args.out,
+        only=only,
+        force=args.force,
+        evidence_dir=getattr(args, "evidence_dir", None),
+    )
+    return demo, recordings
+
+
+def _record(args) -> dict:
+    demo, recordings = _record_run(args)
+    return {
+        "status": "ok",
+        "demo": demo.name,
+        "platform": demo.platform,
+        "shots": [
+            {
+                "index": recorded.index,
+                "id": recorded.id,
+                "video": str(Path(recorded.path).resolve()),
+                "reused": recorded.reused,
+            }
+            for recorded in recordings
+        ],
+        "findings": [
+            finding for recorded in recordings for finding in getattr(recorded, "findings", [])
+        ],
+    }
 
 
 def _produce_voice(
@@ -144,17 +198,24 @@ def _produce_voice(
 
     for idx, shot in enumerate(demo.shots, 1):
         audio_path = audio_dir / f"{idx:02d}-{shot.id}.mp3"
+        key = artifact_key(demo, shot, audio=True)
         selected = only_set is not None and shot.id in only_set
-        should_synth = selected or not audio_path.exists() or (force and only_set is None)
+        should_synth = (
+            selected
+            or (force and only_set is None)
+            or not is_reusable(audio_path, key)
+        )
 
         if should_synth:
             from .tts import synth
 
             print(f"[配音] {idx}/{len(demo.shots)} {shot.id}（{demo.voice}）")
             synth(shot.narration, demo.voice, demo.rate, audio_path)
+            write_meta(audio_path, key)
             reused = False
         else:
             print(f"[配音] {idx}/{len(demo.shots)} {shot.id}（复用已有音频）")
+            mark_reused(audio_path, key)
             reused = True
 
         items.append(
@@ -169,11 +230,27 @@ def _produce_voice(
     return items
 
 
-def _voice(args) -> list[dict]:
+def _voice(args) -> dict:
     demo = load_demo(args.demo, args.context, allow_unresolved_env=True)
     only = _parse_only(args.only)
     _validate_only(demo, only)
-    return _produce_voice(demo, Path(args.out), only=only, force=args.force)
+    items = _produce_voice(demo, Path(args.out), only=only, force=args.force)
+    return {
+        "status": "ok",
+        "demo": demo.name,
+        "platform": demo.platform,
+        "shots": [
+            {
+                "index": idx,
+                "id": item["id"],
+                "audio": str(item["audio_path"].resolve()),
+                "duration": item["audio"],
+                "reused": item["reused"],
+            }
+            for idx, item in enumerate(items, 1)
+        ],
+        "findings": [],
+    }
 
 
 def _srt(demo: Demo, items: list[dict], out_path: Path) -> None:
@@ -233,13 +310,57 @@ def _compose_paths(
     return metas
 
 
-def _compose(args) -> list[dict]:
+def _compose(args) -> dict:
     demo = load_demo(args.demo, args.context, allow_unresolved_env=True)
     work = Path(args.work)
     shots_dir = Path(args.shots) if args.shots else work / "shots"
     audio_dir = Path(args.audio) if args.audio else work / "audio"
     out = Path(args.out) if args.out else Path("dist") / f"{demo.name}.mp4"
-    return _compose_paths(demo, shots_dir, audio_dir, work, out)
+    metas = _compose_paths(demo, shots_dir, audio_dir, work, out)
+    return {
+        "status": "ok",
+        "demo": demo.name,
+        "platform": demo.platform,
+        "output": str(out.resolve()),
+        "shots": [
+            {
+                "index": meta["index"],
+                "id": meta["id"],
+                "video": meta["video"],
+                "audio": meta["audio"],
+                "clip": meta["clip"],
+                "audio_duration": meta["audio_duration"],
+                "target_duration": meta["target_duration"],
+            }
+            for meta in metas
+        ],
+        "findings": [],
+    }
+
+
+def _failed_shot_ids(report_path: Path, demo: Demo) -> list[str] | None:
+    """Read the previous report and return shot ids that failed last time."""
+    if not report_path.is_file():
+        raise ValueError(f"未找到上次构建报告：{report_path}，无法使用 --retry-failed")
+    try:
+        previous = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"上次构建报告无法解析：{report_path}（{exc}）") from exc
+    known = {shot.id for shot in demo.shots}
+    failed: list[str] = []
+    for entry in previous.get("shots") or []:
+        shot_id = entry.get("id")
+        if shot_id in known and (
+            entry.get("status") in {"failed", "error"} or entry.get("error")
+        ):
+            failed.append(shot_id)
+    if not failed:
+        error = previous.get("error") or {}
+        message = str(error.get("message", "")) if isinstance(error, dict) else ""
+        match = re.search(r"镜头\s+([A-Za-z0-9_-]+)", message)
+        if match and match.group(1) in known:
+            failed.append(match.group(1))
+    return list(dict.fromkeys(failed)) or None
 
 
 def _build(args) -> dict:
@@ -248,23 +369,53 @@ def _build(args) -> dict:
     shots_dir = work / "shots"
     audio_dir = work / "audio"
     only = _parse_only(args.only)
-    _validate_only(demo, only)
     out, srt_path, burned_path = _output_paths(args, demo)
     report_path = Path(args.report) if args.report else work / "report.json"
+    if getattr(args, "retry_failed", False):
+        retry_ids = _failed_shot_ids(report_path, demo)
+        if retry_ids:
+            print(f"[重跑] 仅重跑上次失败的镜头：{', '.join(retry_ids)}")
+            only = retry_ids
+            args.only = [",".join(retry_ids)]
+        else:
+            print("[重跑] 上次报告中没有失败镜头，按常规增量流程执行")
+    _validate_only(demo, only)
+    evidence_dir = work / "evidence"
 
     try:
-        recordings = _record(
+        _, recordings = _record_run(
             argparse.Namespace(
                 demo=args.demo,
                 context=args.context,
                 out=str(shots_dir),
                 only=args.only,
                 force=args.force,
+                evidence_dir=str(evidence_dir),
             )
         )
         items = _produce_voice(demo, audio_dir, only=only, force=args.force)
         _srt(demo, items, srt_path)
         metas = _compose_paths(demo, shots_dir, audio_dir, work, out)
+
+        recorded_by_id = {recorded.id: recorded for recorded in recordings}
+        clip_findings: dict[str, list[dict]] = {}
+        for meta in metas:
+            found = check_video_quality(
+                meta["clip"],
+                meta["id"],
+                demo.quality,
+                narration_window=(demo.lead, meta["audio_duration"]),
+            )
+            clip_findings[meta["id"]] = found
+            for finding in found:
+                print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")
+        all_findings = [
+            finding
+            for recorded in recordings
+            for finding in getattr(recorded, "findings", [])
+        ] + [finding for meta in metas for finding in clip_findings[meta["id"]]]
+        if all_findings:
+            print(f"[质检] 共发现 {len(all_findings)} 个问题，详见报告 findings")
 
         burned_output: str | None = None
         if args.burn:
@@ -283,6 +434,10 @@ def _build(args) -> dict:
         for recorded in recordings:
             item = item_by_id[recorded.id]
             meta = meta_by_id[recorded.id]
+            recorded_items = recorded_by_id.get(recorded.id)
+            shot_findings = list(getattr(recorded_items, "findings", []) or []) + clip_findings.get(
+                recorded.id, []
+            )
             shots_report.append(
                 {
                     "index": recorded.index,
@@ -294,6 +449,7 @@ def _build(args) -> dict:
                     "audio_duration": item["audio"],
                     "target_duration": meta["target_duration"],
                     "clip": meta["clip"],
+                    "findings": shot_findings,
                 }
             )
 
@@ -302,26 +458,49 @@ def _build(args) -> dict:
             "demo": demo.name,
             "platform": demo.platform,
             "base_url": demo.base_url,
+            "report": str(report_path.resolve()),
             "output": str(out.resolve()),
             "srt": str(srt_path.resolve()),
             "burned": burned_output,
             "media": media,
             "shots": shots_report,
+            "findings": all_findings,
+            "evidence": str(evidence_dir.resolve()),
         }
         _write_report(report_path, report)
         print(f"[报告] {report_path.resolve()}")
         return report
     except (Exception, SystemExit) as exc:
-        _write_report(
-            report_path,
-            {
-                "status": "failed",
-                "demo": demo.name,
-                "base_url": demo.base_url,
-                "report": str(report_path.resolve()),
-                "error": str(exc),
+        error_code = classify_error(exc) if isinstance(exc, BaseException) else "UNKNOWN"
+        failed_shots: list[dict] = []
+        message = str(exc)
+        match = re.search(r"镜头\s+([A-Za-z0-9_-]+)", message)
+        if match:
+            failed_shots.append(
+                {"id": match.group(1), "status": "failed", "error": message}
+            )
+        report = {
+            "status": "failed",
+            "demo": demo.name,
+            "platform": demo.platform,
+            "base_url": demo.base_url,
+            "report": str(report_path.resolve()),
+            "evidence": str(evidence_dir.resolve()),
+            "shots": failed_shots,
+            "findings": [],
+            "error": {
+                "code": error_code,
+                "message": str(exc),
+                "type": type(exc).__name__,
             },
-        )
+        }
+        _write_report(report_path, report)
+        try:
+            write_failure_context(report_path.parent, report)
+        except Exception:
+            pass
+        if isinstance(exc, Exception):
+            exc._autodemo_report = report  # type: ignore[attr-defined]
         raise
 
 
@@ -336,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"autodemo {__version__}")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--debug", action="store_true", help="显示完整错误堆栈")
+    common.add_argument("--json", action="store_true", help="输出机器可读 JSON 报告")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("check", parents=[common], help="检查依赖")
@@ -375,6 +555,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", action="append", help="只重建指定镜头 id；可重复或用逗号分隔")
     p.add_argument("--force", action="store_true", help="强制重建全部镜头素材")
     p.add_argument("--report", default=None, help="构建报告 JSON 路径，默认 <work>/report.json")
+    p.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="读取上次构建报告，只重跑失败镜头（录制与配音按缓存键增量复用）",
+    )
     p.set_defaults(func=_build)
 
     p = sub.add_parser("record-screen", parents=[common], help="录制物理屏幕（无法自动化的桌面应用用）")
@@ -392,14 +577,29 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
-        args.func(args)
+        result = args.func(args)
+        if getattr(args, "json", False) and isinstance(result, dict):
+            print(json.dumps(result, ensure_ascii=False, indent=2))
     except SystemExit:
         raise
     except Exception as exc:
         if getattr(args, "debug", False):
             raise
+        exit_code = 2 if isinstance(exc, ValueError) else 1
+        if getattr(args, "json", False):
+            report = getattr(exc, "_autodemo_report", None)
+            if not isinstance(report, dict):
+                report = {
+                    "status": "failed",
+                    "error": {
+                        "code": classify_error(exc),
+                        "message": str(exc),
+                        "type": type(exc).__name__,
+                    },
+                }
+            print(json.dumps(report, ensure_ascii=False, indent=2))
         print(f"[错误] {exc}", file=sys.stderr)
-        return 1
+        return exit_code
     return 0
 
 

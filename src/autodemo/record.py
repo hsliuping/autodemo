@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, sync_playwright
 
+from .cache import artifact_key, browser_version, is_reusable, mark_reused, write_meta
+from .qc import check_blank_page
 from .schema import SUPPORTED_ACTIONS, Demo, Shot
 
 
@@ -179,6 +181,7 @@ class RecordedShot:
     id: str
     path: Path
     reused: bool
+    findings: list[dict] = field(default_factory=list)
 
 
 def _action_name(step: dict) -> str:
@@ -201,15 +204,76 @@ def _action_target(action: str, step: dict) -> str:
     return str(value)
 
 
-def _capture_failure(page: Page | None, out_dir: Path, stem: str) -> None:
+def _install_diagnostics(page: Page) -> dict:
+    """Collect console, page errors and failed responses for Agent evidence."""
+    diag: dict = {"console": [], "pageerror": [], "failed_requests": []}
+
+    def on_console(message) -> None:
+        try:
+            diag["console"].append({"type": message.type, "text": message.text})
+        except Exception:
+            pass
+
+    def on_pageerror(error) -> None:
+        try:
+            diag["pageerror"].append(str(error))
+        except Exception:
+            pass
+
+    def on_response(response) -> None:
+        try:
+            if response.status >= 400:
+                diag["failed_requests"].append({"url": response.url, "status": response.status})
+        except Exception:
+            pass
+
+    try:
+        page.on("console", on_console)
+        page.on("pageerror", on_pageerror)
+        page.on("response", on_response)
+    except Exception:
+        pass
+    return diag
+
+
+def _write_diagnostics(evidence: Path, diag: dict) -> None:
+    evidence.mkdir(parents=True, exist_ok=True)
+    lines = [f"[{item.get('type', '')}] {item.get('text', '')}" for item in diag.get("console", [])]
+    lines.extend(f"[pageerror] {message}" for message in diag.get("pageerror", []))
+    (evidence / "console.log").write_text("\n".join(lines), encoding="utf-8")
+    (evidence / "network.json").write_text(
+        json.dumps(diag.get("failed_requests", []), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _capture_failure(
+    page: Page | None,
+    out_dir: Path,
+    stem: str,
+    evidence_root: Path | None = None,
+    diag: dict | None = None,
+) -> None:
     if page is None:
         return
+    evidence = (evidence_root or out_dir / "evidence") / stem
     try:
-        page.screenshot(path=str(out_dir / f"{stem}.error.png"), full_page=True)
-        (out_dir / f"{stem}.error.html").write_text(page.content(), encoding="utf-8")
+        shot_png = out_dir / f"{stem}.error.png"
+        page.screenshot(path=str(shot_png), full_page=True)
+        html = page.content()
+        (out_dir / f"{stem}.error.html").write_text(html, encoding="utf-8")
+        evidence.mkdir(parents=True, exist_ok=True)
+        if shot_png.exists():
+            shutil.copy2(shot_png, evidence / "error.png")
+        (evidence / "dom.html").write_text(html, encoding="utf-8")
     except Exception:
         # Diagnostics must not replace the original automation error.
         pass
+    if diag is not None:
+        try:
+            _write_diagnostics(evidence, diag)
+        except Exception:
+            pass
 
 
 def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000, shot_id: str = "setup") -> None:
@@ -264,6 +328,7 @@ def record_shots(
     out_dir: str | Path,
     only: Iterable[str] | None = None,
     force: bool = False,
+    evidence_dir: str | Path | None = None,
 ) -> list[RecordedShot]:
     """Record one webm per shot. `setup` runs on a throwaway page first.
 
@@ -274,10 +339,13 @@ def record_shots(
     if demo.platform == "win32":
         from .desktop import record_desktop_shots
 
-        return record_desktop_shots(demo, out_dir, only=only, force=force)
+        return record_desktop_shots(
+            demo, out_dir, only=only, force=force, evidence_dir=evidence_dir
+        )
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    evidence_root = Path(evidence_dir) if evidence_dir else out / "evidence"
     tmp = out / "_pw"
     tmp.mkdir(parents=True, exist_ok=True)
 
@@ -289,21 +357,23 @@ def record_shots(
             raise ValueError(f"--only 包含 YAML 中不存在的镜头 id: {', '.join(unknown)}")
 
     artifacts: list[RecordedShot] = []
-    pending: list[tuple[int, Shot, Path]] = []
+    pending: list[tuple[int, Shot, Path, dict]] = []
+    pv_version = browser_version()
 
     for idx, shot in enumerate(demo.shots, 1):
         dest = out / f"{idx:02d}-{shot.id}.webm"
+        key = artifact_key(demo, shot, browser_version=pv_version)
         selected = only_set is not None and shot.id in only_set
-        if selected:
-            should_record = True
-        elif only_set is None and force:
+        if selected or (only_set is None and force):
             should_record = True
         else:
-            should_record = not dest.exists()
+            should_record = not is_reusable(dest, key)
+            if not should_record:
+                mark_reused(dest, key)
 
         artifacts.append(RecordedShot(index=idx, id=shot.id, path=dest, reused=not should_record))
         if should_record:
-            pending.append((idx, shot, dest))
+            pending.append((idx, shot, dest, key))
 
     if not pending:
         print("[录制] 所有镜头素材均已存在，跳过浏览器录制")
@@ -341,29 +411,50 @@ def record_shots(
             if demo.setup:
                 print(f"[录制] setup（不导出，{len(demo.setup)} 步）")
                 setup_page = ctx.new_page()
+                setup_diag = _install_diagnostics(setup_page)
                 try:
                     run_steps(setup_page, demo.setup, demo.base_url, shot_id="setup")
                 except Exception:
-                    _capture_failure(setup_page, out, "setup")
+                    _capture_failure(
+                        setup_page, out, "setup", evidence_root=evidence_root, diag=setup_diag
+                    )
                     raise
                 finally:
                     setup_page.close()
                     setup_page = None
 
-            for idx, shot, dest in pending:
+            for idx, shot, dest, key in pending:
                 print(f"[录制] {idx}/{len(demo.shots)} {shot.id}")
                 shot_ctx = new_context() if shot.fresh_context else ctx
                 page = shot_ctx.new_page()
+                diag = _install_diagnostics(page)
                 video = page.video
                 try:
                     run_steps(page, shot.steps, demo.base_url, shot_id=shot.id)
+                    recorded = artifacts[idx - 1]
+                    recorded.findings = check_blank_page(
+                        page,
+                        shot.id,
+                        demo.quality,
+                        evidence_dir=evidence_root / shot.id,
+                    )
+                    if recorded.findings:
+                        for finding in recorded.findings:
+                            print(f"[质检] 镜头 {shot.id}: {finding['code']} - {finding['message']}")
                     page.close()
                     raw = video.path()
                     if dest.exists():
                         dest.unlink()
                     shutil.move(raw, dest)
+                    write_meta(dest, key)
                 except Exception:
-                    _capture_failure(page, out, f"{idx:02d}-{shot.id}")
+                    _capture_failure(
+                        page,
+                        out,
+                        f"{idx:02d}-{shot.id}",
+                        evidence_root=evidence_root,
+                        diag=diag,
+                    )
                     try:
                         page.close()
                     except Exception:

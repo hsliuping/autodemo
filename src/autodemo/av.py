@@ -70,6 +70,21 @@ def probe_media(path: str | Path) -> dict[str, Any]:
     }
 
 
+def ffmpeg_version() -> str:
+    """First line of `ffmpeg -version`, used in cache keys; '' when unavailable."""
+    try:
+        out = subprocess.run(
+            [ffmpeg_bin(), "-version"], capture_output=True, text=True, timeout=15,
+        )
+    except Exception:
+        return ""
+    text = out.stdout or out.stderr or ""
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
 def ffmpeg(args: list[str], cwd: str | Path | None = None) -> None:
     subprocess.run(
         [ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error", *args],

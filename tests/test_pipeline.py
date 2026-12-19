@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -377,6 +378,18 @@ class PlaywrightRecordingTests(unittest.TestCase):
 
                 reused = record_shots(demo, shots_dir)
                 self.assertTrue(all(item.reused for item in reused))
+
+                # 缓存键失效（步骤变化 / meta 不匹配）时必须重新录制
+                from autodemo.cache import meta_path, read_meta, write_meta
+
+                meta_file = meta_path(artifacts[0].path)
+                self.assertTrue(meta_file.exists())
+                self.assertEqual(read_meta(artifacts[0].path)["inputs"]["shot_id"], "one")
+                write_meta(artifacts[0].path, {"key": "stale"})
+                re_recorded = record_shots(demo, shots_dir)
+                self.assertFalse(re_recorded[0].reused)
+                self.assertTrue(re_recorded[1].reused)
+                self.assertNotEqual(read_meta(artifacts[0].path)["key"], "stale")
         finally:
             server.shutdown()
             server.server_close()
@@ -863,6 +876,499 @@ class DesktopCaptureCommandTests(unittest.TestCase):
         self.assertIn("scale=1280:720:force_original_aspect_ratio=decrease", vf)
         self.assertIn("pad=1280:720:(ow-iw)/2:(oh-ih)/2", vf)
         self.assertIn("-y", args)
+
+
+class ReportingTests(unittest.TestCase):
+    def test_classify_error_maps_common_failures(self) -> None:
+        from autodemo.reporting import classify_error
+
+        self.assertEqual(classify_error(TimeoutError("Timeout 30000ms exceeded")), "TIMEOUT")
+        self.assertEqual(classify_error(RuntimeError("net::ERR_CONNECTION_REFUSED")), "NAVIGATION")
+        self.assertEqual(classify_error(RuntimeError("locator.wait_for: not found")), "SELECTOR")
+        self.assertEqual(classify_error(ValueError("bad yaml")), "VALIDATION")
+        self.assertEqual(classify_error(RuntimeError("录屏失败：未产生视频")), "DESKTOP")
+        self.assertEqual(classify_error(RuntimeError("未找到 ffmpeg")), "TOOL")
+        self.assertEqual(classify_error(RuntimeError("boom")), "UNKNOWN")
+
+    def test_write_failure_context_creates_agent_readable_files(self) -> None:
+        from autodemo.reporting import write_failure_context
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = {
+                "status": "failed",
+                "demo": "sample",
+                "platform": "web",
+                "report": str(root / "report.json"),
+                "error": {"code": "SELECTOR", "message": "locator not found"},
+                "findings": [],
+                "evidence": {"03-detail": str(root / "evidence" / "03-detail")},
+                "shots": [{"id": "03-detail", "status": "failed", "error": "step 2 failed"}],
+            }
+            paths = write_failure_context(root, report)
+            context = json.loads((root / "failure-context.json").read_text(encoding="utf-8"))
+            self.assertEqual(context["error_codes"], ["SELECTOR"])
+            self.assertIn("检查选择器", context["suggested_actions"][0])
+            self.assertEqual(context["failed_shots"][0]["id"], "03-detail")
+            md = (root / "failure-context.md").read_text(encoding="utf-8")
+            self.assertIn("SELECTOR", md)
+            self.assertIn("03-detail", md)
+            self.assertEqual(Path(paths["json"]), (root / "failure-context.json").resolve())
+
+    def test_cli_record_json_success_and_validation_exit_code(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+        from autodemo.record import RecordedShot
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: json-demo\n  base_url: http://example.test\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            out = root / "shots"
+            fake = [RecordedShot(index=1, id="one", path=out / "01-one.webm", reused=False)]
+            buffer = io.StringIO()
+            with mock.patch("autodemo.record.record_shots", return_value=fake):
+                with contextlib.redirect_stdout(buffer):
+                    code = cli.main(["record", str(demo_yaml), "--out", str(out), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["platform"], "web")
+            self.assertEqual(payload["shots"][0]["id"], "one")
+            self.assertEqual(payload["findings"], [])
+
+            bad_yaml = root / "bad.yaml"
+            bad_yaml.write_text("demo:\n  name: bad\nshots: []\n", encoding="utf-8")
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.main(["record", str(bad_yaml), "--json"])
+            self.assertEqual(code, 2)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "failed")
+            self.assertEqual(payload["error"]["code"], "VALIDATION")
+
+    def test_cli_build_failure_writes_unified_report_and_failure_context(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: fail-demo\n  base_url: http://example.test\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            work = root / "work"
+            buffer = io.StringIO()
+            with mock.patch(
+                "autodemo.record.record_shots",
+                side_effect=TimeoutError("Timeout 30000ms exceeded"),
+            ):
+                with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                    code = cli.main(["build", str(demo_yaml), "--work", str(work), "--json"])
+            self.assertEqual(code, 1)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "failed")
+            self.assertEqual(payload["platform"], "web")
+            self.assertEqual(payload["error"]["code"], "TIMEOUT")
+            self.assertEqual(payload["findings"], [])
+            on_disk = json.loads((work / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(on_disk["error"]["code"], "TIMEOUT")
+            self.assertTrue((work / "failure-context.json").exists())
+            self.assertTrue((work / "failure-context.md").exists())
+
+
+class _FakeQCPage:
+    """Minimal page stub driving the blank-page checker."""
+
+    def __init__(self, text: str = "", selector_text: dict[str, str] | None = None) -> None:
+        self.text = text
+        self.selector_text = selector_text or {}
+
+    def evaluate(self, _script: str) -> str:
+        return self.text
+
+    def eval_on_selector(self, selector: str, _script: str) -> str:
+        return self.selector_text.get(selector, "")
+
+    def screenshot(self, **_kwargs) -> bytes:
+        # 1x1 white PNG: zero grayscale variance.
+        import base64
+
+        return base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+
+
+class QualityCheckTests(unittest.TestCase):
+    def test_blank_page_detected_with_evidence(self) -> None:
+        from autodemo.qc import QualityConfig, check_blank_page
+
+        with tempfile.TemporaryDirectory() as tmp:
+            page = _FakeQCPage(text="")
+            findings = check_blank_page(
+                page, "one", QualityConfig(), evidence_dir=Path(tmp) / "evidence" / "one"
+            )
+            self.assertEqual(len(findings), 1)
+            finding = findings[0]
+            self.assertEqual(finding["code"], "BLANK_PAGE")
+            self.assertEqual(finding["shot_id"], "one")
+            self.assertEqual(finding["severity"], "error")
+            self.assertTrue(finding["retryable"])
+            self.assertIn("allow_blank_selectors", finding["suggested_action"])
+            self.assertTrue((Path(tmp) / "evidence" / "one" / "one.blank.png").exists())
+
+    def test_blank_page_not_reported_when_content_exists(self) -> None:
+        from autodemo.qc import QualityConfig, check_blank_page
+
+        page = _FakeQCPage(text="订单列表：共 12 条记录，已按时间倒序排列，可筛选与导出。")
+        self.assertEqual(check_blank_page(page, "one", QualityConfig()), [])
+
+    def test_blank_page_exempted_by_allow_selector(self) -> None:
+        from autodemo.qc import QualityConfig, check_blank_page
+
+        config = QualityConfig(allow_blank_selectors=["#data"])
+        page = _FakeQCPage(text="", selector_text={"#data": "当前没有待处理订单，这是合法的空数据状态。"})
+        self.assertEqual(check_blank_page(page, "one", config), [])
+
+    def test_quality_section_parsed_and_validated(self) -> None:
+        from autodemo.schema import load_demo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.yaml"
+            path.write_text(
+                "demo:\n  name: qc-demo\n  base_url: http://example.test\n"
+                "  quality:\n    min_text_length: 5\n    allow_blank_selectors: ['#data']\n"
+                "    black_frame_ratio: 0.1\n    silence_ratio: 0.8\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            demo = load_demo(path)
+            self.assertEqual(demo.quality.min_text_length, 5)
+            self.assertEqual(demo.quality.allow_blank_selectors, ["#data"])
+            self.assertEqual(demo.quality.black_frame_ratio, 0.1)
+            self.assertEqual(demo.quality.silence_ratio, 0.8)
+
+            bad = Path(tmp) / "bad.yaml"
+            bad.write_text(
+                "demo:\n  name: bad\n  base_url: http://example.test\n"
+                "  quality:\n    silence_ratio: 2\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_demo(bad)
+
+            unknown = Path(tmp) / "unknown.yaml"
+            unknown.write_text(
+                "demo:\n  name: bad\n  base_url: http://example.test\n"
+                "  quality:\n    foo: 1\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_demo(unknown)
+
+    def _fake_ffmpeg(self, stderr: str):
+        return mock.patch(
+            "autodemo.qc.subprocess.run",
+            return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=stderr),
+        )
+
+    def test_black_frame_detected_from_ffmpeg_output(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        stderr = (
+            "[blackdetect @ 0x1] black_start:1 black_end:4 black_duration:3\n"
+        )
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": False}), \
+                self._fake_ffmpeg(stderr):
+            findings = check_video_quality(Path("clip.mp4"), "one", QualityConfig())
+        self.assertEqual([f["code"] for f in findings], ["BLACK_FRAME"])
+        self.assertIn("30%", findings[0]["message"])
+        self.assertIn("1.0-4.0s", findings[0]["message"])
+
+    def test_short_black_blip_ignored_below_ratio(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        stderr = "[blackdetect @ 0x1] black_start:1 black_end:1.1 black_duration:0.1\n"
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": False}), \
+                self._fake_ffmpeg(stderr):
+            findings = check_video_quality(Path("clip.mp4"), "one", QualityConfig())
+        self.assertEqual(findings, [])
+
+    def test_silence_detected_within_narration_window(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        stderr = (
+            "[silencedetect @ 0x1] silence_start: 1\n"
+            "[silencedetect @ 0x1] silence_end: 2.5 | silence_duration: 1.5\n"
+        )
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": True}), \
+                self._fake_ffmpeg(stderr):
+            findings = check_video_quality(
+                Path("clip.mp4"),
+                "one",
+                QualityConfig(),
+                narration_window=(0.5, 2.8),
+            )
+        self.assertEqual([f["code"] for f in findings], ["SILENCE"])
+        self.assertIn("静音占比", findings[0]["message"])
+
+    def test_silence_padding_outside_window_is_ignored(self) -> None:
+        from autodemo.qc import QualityConfig, check_video_quality
+
+        stderr = (
+            "[silencedetect @ 0x1] silence_start: 8\n"
+            "[silencedetect @ 0x1] silence_end: 9 | silence_duration: 1\n"
+        )
+        with mock.patch("autodemo.qc.ffprobe_duration", return_value=10.0), \
+                mock.patch("autodemo.qc.probe_media", return_value={"has_audio": True}), \
+                self._fake_ffmpeg(stderr):
+            findings = check_video_quality(
+                Path("clip.mp4"),
+                "one",
+                QualityConfig(),
+                narration_window=(0.5, 7.0),
+            )
+        self.assertEqual(findings, [])
+
+    def test_record_output_aggregates_findings_from_shots(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+        from autodemo.record import RecordedShot
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: qc-demo\n  base_url: http://example.test\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            out = root / "shots"
+            finding = {
+                "severity": "error",
+                "code": "BLANK_PAGE",
+                "shot_id": "one",
+                "step_index": None,
+                "message": "页面可见文本长度 0 低于阈值 20",
+                "evidence": [],
+                "retryable": True,
+                "suggested_action": "检查页面是否加载完成",
+            }
+            fake = [
+                RecordedShot(
+                    index=1,
+                    id="one",
+                    path=out / "01-one.webm",
+                    reused=False,
+                    findings=[finding],
+                )
+            ]
+            buffer = io.StringIO()
+            with mock.patch("autodemo.record.record_shots", return_value=fake):
+                with contextlib.redirect_stdout(buffer):
+                    code = cli.main(["record", str(demo_yaml), "--out", str(out), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["findings"], [finding])
+
+
+class CacheAndRetryTests(unittest.TestCase):
+    def _demo(self, narration: str = "旁白一") -> Demo:
+        return Demo(
+            name="cache-demo",
+            base_url="http://example.test",
+            shots=[Shot(id="one", narration=narration, steps=[{"wait": 0}])],
+        )
+
+    def test_artifact_key_changes_with_inputs(self) -> None:
+        from autodemo.cache import artifact_key
+
+        demo = self._demo()
+        shot = demo.shots[0]
+        base = artifact_key(demo, shot, browser_version="pw-1")
+
+        self.assertEqual(base["key"], artifact_key(demo, shot, browser_version="pw-1")["key"])
+        self.assertNotEqual(base["key"], artifact_key(demo, shot, browser_version="pw-2")["key"])
+        self.assertNotEqual(
+            base["key"],
+            artifact_key(demo, self._demo("旁白二").shots[0], browser_version="pw-1")["key"],
+        )
+        changed_steps = Demo(
+            name="cache-demo",
+            base_url="http://example.test",
+            shots=[Shot(id="one", narration="旁白一", steps=[{"wait": 1}])],
+        )
+        self.assertNotEqual(
+            base["key"],
+            artifact_key(changed_steps, changed_steps.shots[0], browser_version="pw-1")["key"],
+        )
+        # 音频键随 voice 变化，而视频键不受影响
+        demo_voice = self._demo()
+        demo_voice.voice = "zh-CN-XiaoxiaoNeural"
+        self.assertNotEqual(
+            artifact_key(demo, shot, audio=True)["key"],
+            artifact_key(demo_voice, demo_voice.shots[0], audio=True)["key"],
+        )
+        self.assertEqual(
+            artifact_key(demo, shot)["key"],
+            artifact_key(demo_voice, demo_voice.shots[0])["key"],
+        )
+
+    def test_meta_roundtrip_and_legacy_backfill(self) -> None:
+        from autodemo.cache import is_reusable, mark_reused, read_meta, write_meta
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "clip.webm"
+            self.assertFalse(is_reusable(artifact, {"key": "k1"}))
+
+            artifact.write_bytes(b"video")
+            # 旧素材无 meta：信任一次并可回填
+            self.assertTrue(is_reusable(artifact, {"key": "k1"}))
+            mark_reused(artifact, {"key": "k1"})
+            self.assertEqual(read_meta(artifact)["key"], "k1")
+
+            write_meta(artifact, {"key": "k2", "inputs": {"shot_id": "one"}})
+            self.assertEqual(read_meta(artifact)["inputs"]["shot_id"], "one")
+            self.assertTrue(is_reusable(artifact, {"key": "k2"}))
+            self.assertFalse(is_reusable(artifact, {"key": "k1"}))
+
+            # 损坏的 meta 不信任，触发重新生成
+            (Path(tmp) / "clip.meta.json").write_text("{broken", encoding="utf-8")
+            self.assertFalse(is_reusable(artifact, {"key": "k2"}))
+            self.assertIsNone(read_meta(artifact))
+
+    def test_produce_voice_reuses_by_cache_key(self) -> None:
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = Path(tmp) / "audio"
+            demo = self._demo()
+            demo.voice = "zh-CN-YunxiNeural"
+
+            calls: list[Path] = []
+
+            def fake_synth(text: str, voice: str, rate: str, out: Path) -> None:
+                calls.append(Path(out))
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
+                Path(out).write_bytes(b"mp3")
+
+            with mock.patch("autodemo.cli.ensure_tool"), \
+                    mock.patch("autodemo.cli.ffprobe_duration", return_value=1.5), \
+                    mock.patch("autodemo.tts.synth", side_effect=fake_synth):
+                first = cli._produce_voice(demo, audio_dir)
+                self.assertFalse(first[0]["reused"])
+                self.assertEqual(len(calls), 1)
+                self.assertTrue((audio_dir / "01-one.meta.json").exists())
+
+                second = cli._produce_voice(demo, audio_dir)
+                self.assertTrue(second[0]["reused"])
+                self.assertEqual(len(calls), 1)
+
+                # 旁白变化 → 缓存键失效 → 重新合成
+                changed = self._demo("旁白改写了")
+                changed.voice = "zh-CN-YunxiNeural"
+                third = cli._produce_voice(changed, audio_dir)
+                self.assertFalse(third[0]["reused"])
+                self.assertEqual(len(calls), 2)
+
+    def test_retry_failed_replays_only_failed_shots(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: retry-demo\n  base_url: http://example.test\n"
+                "shots:\n"
+                "  - id: one\n    narration: 一。\n    steps:\n      - wait: 0\n"
+                "  - id: two\n    narration: 二。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            work = root / "work"
+            work.mkdir()
+            (work / "report.json").write_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "shots": [
+                            {"id": "one", "status": "ok"},
+                            {"id": "two", "status": "failed", "error": "step failed"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            captured: dict = {}
+
+            def fake_record(demo, out_dir, only=None, force=False, evidence_dir=None):
+                captured["only"] = only
+                raise RuntimeError("stop-after-record")
+
+            buffer = io.StringIO()
+            with mock.patch("autodemo.record.record_shots", side_effect=fake_record):
+                with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                    code = cli.main(
+                        ["build", str(demo_yaml), "--work", str(work), "--retry-failed"]
+                    )
+            self.assertEqual(code, 1)
+            self.assertEqual(captured["only"], ["two"])
+
+            # 上次报告失败里带“镜头 <id>”也能定位，无报告则校验失败退出码 2
+            empty_work = root / "empty"
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.main(
+                    ["build", str(demo_yaml), "--work", str(empty_work), "--retry-failed", "--json"]
+                )
+            self.assertEqual(code, 2)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["error"]["code"], "VALIDATION")
+
+    def test_cli_build_failure_report_includes_failed_shot(self) -> None:
+        import contextlib
+        import io
+
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            demo_yaml = root / "demo.yaml"
+            demo_yaml.write_text(
+                "demo:\n  name: fail-demo\n  base_url: http://example.test\n"
+                "shots:\n  - id: one\n    narration: 讲解。\n    steps:\n      - wait: 0\n",
+                encoding="utf-8",
+            )
+            work = root / "work"
+            with mock.patch(
+                "autodemo.record.record_shots",
+                side_effect=RuntimeError("镜头 one 第 2 步失败：动作=click；原因：timeout"),
+            ):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    code = cli.main(["build", str(demo_yaml), "--work", str(work)])
+            self.assertEqual(code, 1)
+            on_disk = json.loads((work / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(on_disk["shots"][0]["id"], "one")
+            self.assertEqual(on_disk["shots"][0]["status"], "failed")
 
 
 if __name__ == "__main__":

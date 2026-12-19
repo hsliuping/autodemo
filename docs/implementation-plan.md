@@ -1,0 +1,55 @@
+# autodemo 实现计划（Agent-first v0.2）
+
+> 日期：2026-12-19  
+> 依据：[product-strategy.md](product-strategy.md) 与 [requirements.md](requirements.md) FR-11。  
+> 目标：让外部 Agent 能通过机器可读输出与证据包完成“发现问题 → 读取证据 → 提出补丁 → 局部重跑 → 通过”的闭环。
+
+## 现状差距
+
+- CLI 只有人类可读输出；`build` 失败报告字段不统一（缺 shots/evidence/findings），无 `--json`、无退出码契约。
+- 失败证据只有截图 + DOM/窗口清单，没有控制台日志、网络请求、ffmpeg 日志、关键帧。
+- 空白页/黑帧/静音等质检完全缺失。
+- 素材复用只看文件是否存在，没有缓存键。
+- 无 MCP/Skill、无 IDE 扩展、无 `manifest.json`。
+
+## M1（P0）：机器可读 CLI + 统一报告 + 证据包 ✅ 已完成（2026-12-19）
+
+**改动**
+
+- 新增 `src/autodemo/reporting.py`：统一报告 schema
+  `status / demo / platform / output / shots[] / findings[] / evidence{} / error{code,message}`，提供 `write_report`、`write_failure_context`（生成 Agent 可读的 `failure-context.json` + `.md`）。
+- `check / record / voice / compose / build` 增加 `--json`，stdout 输出同一 schema；退出码：0 成功、1 执行失败、2 校验/用法错误。
+- 证据目录 `work/evidence/<shot_id>/`：`error.png`、`dom.html`、`console.log`、`network.json`、`windows.txt`、`ffmpeg.log`。
+- `record.py` 的 `run_steps` 挂 console / pageerror / 失败请求收集；失败时写证据并把错误映射为 `error.code`（SELECTOR / NAVIGATION / TIMEOUT / BLANK_PAGE …）。
+- desktop 侧同样产出 evidence 目录（已有 error.png / windows.txt，补齐日志）。
+
+**验收**：失败运行后 Agent 不看视频即可从 JSON 定位镜头/步骤/错误类别；`failure-context.md` 可直接交给 Agent。
+
+## M2（P0）：内置质检器 `qc.py` ✅ 已完成（2026-12-19，空白页/黑帧/静音三项核心检查）
+
+- 页面级（录制中）：URL/title 断言、`body` 文本长度阈值、截图方差判全白/全黑、console error、失败请求。
+- 成片级（合成后）：黑帧/冻结帧（抽帧 + PIL 方差）、静音/音频截断（ffmpeg volumedetect）、时长 vs 目标、SRT 覆盖率。
+- 桌面级：窗口缺失/未前置、OCR 文本过少、锚点未命中。
+- findings 结构：`{severity, code, shot_id, step_index, message, evidence[], retryable, suggested_action}`。
+- schema 增加可选 `quality` 段：阈值、白名单、合法空状态声明，避免误判。
+- 单测：假页面/假视频驱动每个 checker，含“合法空数据页不误报”用例。
+
+**验收**：注入空白页/黑帧/静音三类故障可被检出并给出证据与建议；合法状态可声明豁免。
+
+## M3（P1）：可靠缓存键 + 失败重跑 ✅ 已完成（2026-12-19）
+
+- 素材旁写 `.meta.json`（YAML 哈希 + 旁白 + context 哈希 + platform + 浏览器/ffmpeg 版本），不匹配才重录。
+- `build --retry-failed`：读上次 report，只重跑 `failed` 镜头。
+
+## M4（P1）：MCP Server / Agent Skill
+
+- 新增 `mcp_server.py`（stdio），工具：`validate_demo`、`list_shots`、`run_shot`、`run_build`、`get_run_report`、`get_failure_evidence`、`diagnose_quality_findings`、`rerun_failed_shots`，全部基于 M1/M2 的 JSON。
+- 配套 `SKILL.md`：固化“校验 → 单镜执行 → 读证据 → Agent 提补丁 → 重跑 → 审片”流程；MCP 只读 + 受控执行，不开放生产写操作。
+
+## M5（P2）：VS Code 兼容薄扩展
+
+- `extension/`：YAML schema 补全、镜头树、单镜运行/重试、findings 列表、证据预览（截图/日志）、Agent diff 入口。先在 Trae 实机验证再扩展。
+
+## 顺序与依赖
+
+M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。
