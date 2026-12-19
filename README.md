@@ -130,7 +130,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
 | `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
-| `autodemo compose <demo.yaml>` | 只合成（已有素材 → 成片） |
+| `autodemo compose <demo.yaml>` | 只合成（已有素材 → SRT + 成片；`--burn` 时增加硬字幕版本） |
 | `autodemo export <demo.yaml>` | 从已有构建结果导出多格式产物（PPTX/封面/关键帧/图文卡片/文字稿/manifest） |
 | `autodemo build-all <demo.yaml...>` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
@@ -142,7 +142,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `--context <json>` | `record/voice/compose/build/export/build-all` | 加载外部系统生成的通用上下文和变量 |
 | `--only <shot-id>` | `record/voice/build` | 只强制重建指定镜头；可重复传入，也可用逗号分隔 |
 | `--force` | `record/voice/build` | 强制重建全部镜头素材 |
-| `--burn` | `build/build-all` | 额外输出硬字幕版本 |
+| `--burn` | `build/compose/build-all` | 额外输出硬字幕版本（按 `demo.subtitle` 样式烧录） |
 | `--artifacts` | `build/build-all` | 构建完成后导出多格式产物到 `<out 目录>/<name>-artifacts` |
 | `--title <文本>` / `--subtitle <文本>` | `build/export` | 封面、PPTX 与文字稿的标题/副标题，默认 `demo.name` |
 | `--work <dir>` | `build/compose/export/build-all` | 中间产物目录；`compose`/`export` 默认读取 `<work>/shots` 和 `<work>/audio` |
@@ -267,13 +267,43 @@ shots:
       "video_reused": false,
       "audio_reused": false,
       "audio_duration": 3.2,
-      "target_duration": 4.7
+      "target_duration": 4.7,
+      "clip_reused": false
     }
   ]
 }
 ```
 
 失败时报告至少包含 `status: "failed"` 和错误信息；录制失败还会在素材目录生成 `<序号>-<shot-id>.error.png` 与 `.error.html`，方便 AI 或人工定位选择器、弹窗和页面状态问题。
+
+## 合成规格与字幕样式（M7）
+
+`demo.compose` 统一成片规格，所有镜头片段按同一画布/帧率归一化（等比缩放到目标尺寸并居中补黑边，不裁剪）：
+
+```yaml
+demo:
+  compose:            # 默认值如下
+    size: "1920x1080"
+    fps: 30
+    crf: 20           # x264 质量（0-51，越小越清晰）
+    preset: veryfast  # ultrafast/superfast/veryfast/faster/fast/medium/slow/slower/veryslow
+    audio_bitrate: "192k"
+  subtitle:           # 硬字幕样式（默认值如下）
+    font: ""          # 留空自动探测：Microsoft YaHei → PingFang SC → Noto Sans CJK SC → WenQuanYi Micro Hei → SimHei → SimSun
+    font_size: 14     # libass 相对单位（PlayResY=288），1080p 下约 52px
+    color: "#FFFFFF"
+    outline_color: "#000000"
+    outline: 1.0
+    shadow: 0.0
+    margin_v: 18
+    margin_h: 40
+    bold: false
+    align: bottom     # bottom/bottom_left/bottom_right/middle/middle_left/middle_right/top/top_left/top_right
+```
+
+- **镜头片段缓存**：`<work>/clips/<序号>-<id>.mp4` 旁写 `.meta.json`，缓存键包含源视频/音频路径、大小、修改时间、目标时长、lead 与 `demo.compose` 规格；输入未变时 `build`/`compose` 直接复用片段，不重复编码。
+- **流式播放**：`concat` 与字幕烧录输出均带 `-movflags +faststart`（moov 前置）。
+- **只合成烧字幕**：`autodemo compose demo.yaml --work out/vi01 --out out/vi01/video.mp4 --burn` 只读已有 `shots/`、`audio/` 与 `clips/`，生成 SRT、执行字幕质检并输出 `<out>-burned.mp4`，不重新录屏配音。
 
 ## 多格式产物与批量构建
 

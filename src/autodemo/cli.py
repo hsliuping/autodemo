@@ -17,7 +17,7 @@ from . import __version__
 from .artifacts import export_artifacts
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
-from .compose import build_shot_clip, burn_subtitles, concat_clips
+from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
 from .qc import check_subtitles, check_video_quality
 from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
@@ -335,8 +335,15 @@ def _compose_paths(
         audio_duration = ffprobe_duration(audio)
         target = demo.lead + audio_duration + demo.tail
         clip = clips_dir / f"{idx:02d}-{shot.id}.mp4"
-        print(f"[合成] {idx}/{len(demo.shots)} {shot.id} → {target:.1f}s")
-        build_shot_clip(video, audio, target, clip, lead=demo.lead)
+        key = clip_cache_key(video, audio, target, demo.lead, demo.compose)
+        reused = is_reusable(clip, key)
+        if reused:
+            print(f"[合成] {idx}/{len(demo.shots)} {shot.id} → {target:.1f}s（复用已有片段）")
+            mark_reused(clip, key)
+        else:
+            print(f"[合成] {idx}/{len(demo.shots)} {shot.id} → {target:.1f}s")
+            build_shot_clip(video, audio, target, clip, lead=demo.lead, spec=demo.compose)
+            write_meta(clip, key)
         clips.append(clip)
         metas.append(
             {
@@ -347,6 +354,7 @@ def _compose_paths(
                 "clip": str(clip.resolve()),
                 "audio_duration": audio_duration,
                 "target_duration": target,
+                "clip_reused": reused,
             }
         )
 
@@ -360,13 +368,38 @@ def _compose(args) -> dict:
     work = Path(args.work)
     shots_dir = Path(args.shots) if args.shots else work / "shots"
     audio_dir = Path(args.audio) if args.audio else work / "audio"
-    out = Path(args.out) if args.out else Path("dist") / f"{demo.name}.mp4"
+    out, srt_path, burned_path = _output_paths(args, demo)
     metas = _compose_paths(demo, shots_dir, audio_dir, work, out)
+
+    items = [
+        {
+            "audio": meta["audio_duration"],
+            "chunks": split_chunks(shot.narration, demo.subtitle_max_chars),
+        }
+        for shot, meta in zip(demo.shots, metas)
+    ]
+    _srt(demo, items, srt_path)
+    findings = [
+        finding
+        for shot in demo.shots
+        for finding in check_subtitles(srt_path, shot.id, shot.narration, demo.quality)
+    ]
+    for finding in findings:
+        print(f"[质检] 镜头 {finding['shot_id']}: {finding['code']} - {finding['message']}")
+
+    burned_output: str | None = None
+    if args.burn:
+        burn_subtitles(out, srt_path, burned_path, demo.subtitle)
+        burned_output = str(burned_path.resolve())
+        print(f"[字幕烧录] {burned_path.resolve()}")
+
     return {
         "status": "ok",
         "demo": demo.name,
         "platform": demo.platform,
         "output": str(out.resolve()),
+        "srt": str(srt_path.resolve()),
+        "burned": burned_output,
         "shots": [
             {
                 "index": meta["index"],
@@ -376,10 +409,11 @@ def _compose(args) -> dict:
                 "clip": meta["clip"],
                 "audio_duration": meta["audio_duration"],
                 "target_duration": meta["target_duration"],
+                "clip_reused": meta["clip_reused"],
             }
             for meta in metas
         ],
-        "findings": [],
+        "findings": findings,
     }
 
 
@@ -489,7 +523,7 @@ def _build(args) -> dict:
 
         burned_output: str | None = None
         if args.burn:
-            burn_subtitles(out, srt_path, burned_path)
+            burn_subtitles(out, srt_path, burned_path, demo.subtitle)
             burned_output = str(burned_path.resolve())
             print(f"[字幕烧录] {burned_path.resolve()}")
 
@@ -521,6 +555,7 @@ def _build(args) -> dict:
                     "audio_duration": item["audio"],
                     "target_duration": meta["target_duration"],
                     "clip": meta["clip"],
+                    "clip_reused": meta["clip_reused"],
                     "findings": shot_findings,
                 }
             )
@@ -827,6 +862,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shots", default=None, help="默认 <work>/shots")
     p.add_argument("--audio", default=None, help="默认 <work>/audio")
     p.add_argument("-o", "--out", default=None)
+    p.add_argument("--burn", action="store_true", help="生成 SRT 并烧录硬字幕版本（<out>-burned.mp4）")
     p.add_argument("--work", default="build_demo")
     p.set_defaults(func=_compose)
 
@@ -908,7 +944,12 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
-        result = args.func(args)
+        if getattr(args, "json", False):
+            # --json 模式下进度日志走 stderr，保证 stdout 只有一份可解析的 JSON
+            with contextlib.redirect_stdout(sys.stderr):
+                result = args.func(args)
+        else:
+            result = args.func(args)
         if getattr(args, "json", False) and isinstance(result, dict):
             print(json.dumps(result, ensure_ascii=False, indent=2))
         if isinstance(result, dict) and isinstance(result.get("exit_code"), int):

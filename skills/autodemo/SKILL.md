@@ -93,6 +93,12 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - 读汇总报告：`summary.ok/failed/skipped/findings/reused_shots/total_duration` 与 `summary.pending_review[]`（待审片项，含 `demo/shot_id/code/severity/message`）；`status` 为 `ok`/`partial`/`failed`，任一失败退出码 `1`。
 - 时间线/章节标题由旁白派生；标题副标题用 `run_build` 后 `export_artifacts(title=..., subtitle=...)` 或 CLI `--title/--subtitle`。
 
+## 合成规格与字幕样式（M7）
+
+- `demo.compose`（`size/fps/crf/preset/audio_bitrate`）统一所有镜头片段规格（等比缩放 + 居中黑边）；片段按源素材指纹与规格缓存于 `<work>/clips/`，未变自动复用，报告 `shots[].clip_reused` 标记。
+- `demo.subtitle`（`font/font_size/color/outline_color/outline/shadow/margin_v/margin_h/bold/align`）控制 `--burn` 硬字幕样式；`font` 留空自动探测系统 CJK 字体。
+- 素材已录好只需重出片/重烧字幕：CLI `autodemo compose demo.yaml --work <work> -o out.mp4 --burn --json`（不重录屏配音，输出 SRT 与字幕质检 findings）。
+
 ## 报告与证据速查
 
 - 统一报告字段：`status`、`demo`、`platform`、`output`、`srt`、`burned`、`media`、

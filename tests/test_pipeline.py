@@ -15,7 +15,7 @@ from unittest import mock
 from autodemo import compose
 from autodemo.cli import _srt
 from autodemo.context import ContextError, render_value
-from autodemo.schema import Demo, Shot, load_demo
+from autodemo.schema import ComposeConfig, Demo, Shot, SubtitleStyle, load_demo
 from autodemo.subtitles import build_srt, split_chunks
 
 
@@ -2182,6 +2182,360 @@ class BuildAllTests(unittest.TestCase):
         self.assertEqual(code, 2)
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["error"]["code"], "VALIDATION")
+
+
+def _ffmpeg_available() -> bool:
+    from autodemo.av import resolve_tool
+
+    return bool(resolve_tool("ffmpeg")) and bool(resolve_tool("ffprobe"))
+
+
+def _probe_stream_size(path: Path) -> tuple[int, int]:
+    from autodemo.av import resolve_tool
+
+    out = subprocess.run(
+        [
+            resolve_tool("ffprobe"), "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "json", str(path),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    stream = json.loads(out.stdout)["streams"][0]
+    return int(stream["width"]), int(stream["height"])
+
+
+class ComposeSpecAndBurnTests(unittest.TestCase):
+    """M7 视频合成与烧录字幕：统一规格、片段缓存、样式烧录与 compose --burn。"""
+
+    def _write_demo(self, tmp: Path) -> Path:
+        demo_yaml = tmp / "demo.yaml"
+        demo_yaml.write_text(
+            "demo:\n"
+            "  name: compose-demo\n"
+            "  base_url: http://127.0.0.1:9\n"
+            "  compose:\n"
+            "    size: 1280x720\n"
+            "    fps: 25\n"
+            "    crf: 18\n"
+            "    preset: fast\n"
+            "    audio_bitrate: 128k\n"
+            "  subtitle:\n"
+            "    color: \"#FFE866\"\n"
+            "    align: bottom_right\n"
+            "    bold: true\n"
+            "    font_size: 16\n"
+            "shots:\n"
+            "  - id: open\n"
+            "    narration: 第一镜旁白。\n"
+            "    steps:\n"
+            "      - wait: 1\n"
+            "  - id: detail\n"
+            "    narration: 第二镜旁白，展示细节。\n"
+            "    steps:\n"
+            "      - wait: 1\n",
+            encoding="utf-8",
+        )
+        return demo_yaml
+
+    def test_load_demo_defaults_compose_and_subtitle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "demo.yaml"
+            path.write_text(
+                "demo:\n"
+                "  name: defaults\n"
+                "  base_url: http://127.0.0.1:9\n"
+                "shots:\n"
+                "  - id: open\n"
+                "    narration: 旁白。\n"
+                "    steps:\n"
+                "      - wait: 1\n",
+                encoding="utf-8",
+            )
+            demo = load_demo(path)
+        self.assertEqual(demo.compose.size, "1920x1080")
+        self.assertEqual(demo.compose.width, 1920)
+        self.assertEqual(demo.compose.height, 1080)
+        self.assertEqual(demo.compose.fps, 30)
+        self.assertEqual(demo.compose.crf, 20)
+        self.assertEqual(demo.compose.preset, "veryfast")
+        self.assertEqual(demo.compose.audio_bitrate, "192k")
+        self.assertEqual(demo.subtitle.font, "")
+        self.assertEqual(demo.subtitle.color, "#FFFFFF")
+        self.assertEqual(demo.subtitle.align, "bottom")
+
+    def test_load_demo_rejects_invalid_compose_and_subtitle(self) -> None:
+        base = (
+            "demo:\n"
+            "  name: bad\n"
+            "  base_url: http://127.0.0.1:9\n"
+            "{demo_extra}shots:\n"
+            "  - id: open\n"
+            "    narration: 旁白。\n"
+            "    steps:\n"
+            "      - wait: 1\n"
+        )
+        cases = {
+            "  compose:\n    size: 1080p\n": "demo.compose.size",
+            "  compose:\n    fps: 0\n": "demo.compose.fps",
+            "  compose:\n    crf: 99\n": "demo.compose.crf",
+            "  compose:\n    preset: magic\n": "demo.compose.preset",
+            "  compose:\n    audio_bitrate: 192\n": "demo.compose.audio_bitrate",
+            "  subtitle:\n    color: red\n": "demo.subtitle.color",
+            "  subtitle:\n    align: bottom_center\n": "demo.subtitle.align",
+            "  subtitle:\n    font_size: -2\n": "demo.subtitle.font_size",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "demo.yaml"
+            for demo_extra, message in cases.items():
+                with self.subTest(message=message):
+                    path.write_text(base.format(demo_extra=demo_extra), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_demo(path)
+
+    def test_load_demo_parses_compose_and_subtitle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(self._write_demo(Path(td)))
+        self.assertEqual(demo.compose, ComposeConfig(size="1280x720", fps=25, crf=18, preset="fast", audio_bitrate="128k"))
+        self.assertEqual(demo.subtitle.color, "#FFE866")
+        self.assertEqual(demo.subtitle.align, "bottom_right")
+        self.assertTrue(demo.subtitle.bold)
+        self.assertEqual(demo.subtitle.font_size, 16)
+
+    def test_shot_filter_normalizes_to_compose_spec(self) -> None:
+        from autodemo import compose
+        from autodemo.schema import ComposeConfig
+
+        captured: dict[str, object] = {}
+
+        def fake_ffmpeg(args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+
+        spec = ComposeConfig(size="1280x720", fps=25, crf=18, preset="fast", audio_bitrate="128k")
+        with (
+            mock.patch.object(compose, "ffmpeg", side_effect=fake_ffmpeg),
+            mock.patch.object(compose, "ffprobe_duration", return_value=2.0),
+        ):
+            compose.build_shot_clip(
+                Path("v.webm"), Path("a.mp3"), target=3.5, out=Path("clips/01-x.mp4"),
+                lead=0.5, spec=spec,
+            )
+
+        args = captured["args"]
+        joined = " ".join(args)
+        self.assertIn("tpad=stop_mode=clone:stop_duration=1.500", joined)
+        self.assertIn("fps=25", joined)
+        self.assertIn("scale=1280:720:force_original_aspect_ratio=decrease", joined)
+        self.assertIn("pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black", joined)
+        self.assertIn("setsar=1,format=yuv420p[v]", joined)
+        self.assertIn("adelay=500:all=1,apad[a]", joined)
+        self.assertIn("-crf 18", joined)
+        self.assertIn("-preset fast", joined)
+        self.assertIn("-b:a 128k", joined)
+        self.assertIn("-ar 48000", joined)
+        self.assertIn("-t 3.500", joined)
+        self.assertIn("v.webm", joined)
+        self.assertIn("a.mp3", joined)
+        self.assertEqual(args[-1], str(Path("clips/01-x.mp4").resolve()))
+
+    def test_concat_clips_adds_faststart(self) -> None:
+        from autodemo import compose
+
+        captured: dict[str, object] = {}
+
+        def fake_ffmpeg(args, **kwargs):
+            captured["args"] = args
+
+        with mock.patch.object(compose, "ffmpeg", side_effect=fake_ffmpeg):
+            compose.concat_clips(
+                [Path("clips/01-a.mp4"), Path("clips/02-b.mp4")],
+                Path("dist/final.mp4"),
+                Path("work/clips"),
+            )
+
+        args = captured["args"]
+        self.assertIn("-movflags", args)
+        self.assertIn("+faststart", args)
+        self.assertEqual(args[-1], str(Path("dist/final.mp4").resolve()))
+
+    def test_force_style_colors_alignment_and_font_detection(self) -> None:
+        from autodemo import subtitles
+        from autodemo.schema import ComposeConfig, SubtitleStyle
+
+        default = subtitles.build_force_style()
+        self.assertIn("FontName=Microsoft YaHei", default)
+        self.assertIn("FontSize=14", default)
+        self.assertIn("PrimaryColour=&H00FFFFFF", default)
+        self.assertIn("OutlineColour=&H00000000", default)
+        self.assertIn("Alignment=2", default)
+        self.assertIn("MarginV=18", default)
+        self.assertIn("MarginL=40,MarginR=40", default)
+
+        custom = subtitles.build_force_style(
+            SubtitleStyle(color="#FFE866", align="bottom_right", bold=True, font_size=16)
+        )
+        self.assertIn("PrimaryColour=&H0066E8FF", custom)
+        self.assertIn("Alignment=3", custom)
+        self.assertIn("Bold=-1", custom)
+        self.assertIn("FontSize=16", custom)
+
+        self.assertEqual(subtitles.resolve_subtitle_font("Noto Sans CJK SC"), "Noto Sans CJK SC")
+        with mock.patch.object(subtitles, "_font_exists", side_effect=lambda p: "PingFang" in p):
+            self.assertEqual(subtitles.resolve_subtitle_font(), "PingFang SC")
+
+    def test_clip_cache_key_reuse_and_invalidation(self) -> None:
+        from autodemo import compose
+        from autodemo.cache import is_reusable, mark_reused
+        from autodemo.schema import ComposeConfig
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            video = root / "v.webm"
+            audio = root / "a.mp3"
+            audio.write_bytes(b"audio")
+            video.write_bytes(b"video")
+            clip = root / "clips" / "01-x.mp4"
+            spec = ComposeConfig()
+            key = compose.clip_cache_key(video, audio, target=3.5, lead=0.5, spec=spec)
+            self.assertFalse(is_reusable(clip, key))
+            clip.parent.mkdir(parents=True)
+            clip.write_bytes(b"clip")
+            self.assertTrue(is_reusable(clip, key))  # legacy clip trusted once
+            mark_reused(clip, key)
+            self.assertTrue(is_reusable(clip, key))  # meta backfilled
+
+            audio.write_bytes(b"audio2")
+            stale_key = compose.clip_cache_key(video, audio, target=3.5, lead=0.5, spec=spec)
+            self.assertNotEqual(stale_key["key"], key["key"])
+            self.assertFalse(is_reusable(clip, stale_key))
+
+            other = ComposeConfig(size="1280x720")
+            size_key = compose.clip_cache_key(video, audio, target=3.5, lead=0.5, spec=other)
+            self.assertNotEqual(size_key["key"], key["key"])
+
+    def test_compose_cli_burns_and_reuses_clips(self) -> None:
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            demo_yaml = self._write_demo(tmp)
+            work = tmp / "work"
+            shots = work / "shots"
+            audio_dir = work / "audio"
+            clips = work / "clips"
+            shots.mkdir(parents=True)
+            audio_dir.mkdir()
+            clips.mkdir()
+            for idx, shot_id in enumerate(("open", "detail"), 1):
+                (shots / f"{idx:02d}-{shot_id}.webm").write_bytes(b"v")
+                (audio_dir / f"{idx:02d}-{shot_id}.mp3").write_bytes(b"a")
+                (clips / f"{idx:02d}-{shot_id}.mp4").write_bytes(b"clip")
+            out = tmp / "dist" / "compose-demo.mp4"
+            out.parent.mkdir()
+
+            build_calls: list[Path] = []
+            burn_calls: list[tuple[Path, Path, Path, object]] = []
+            concat_calls: list[Path] = []
+
+            def fake_build(video, audio, target, clip, lead=0.0, spec=None):
+                build_calls.append(Path(clip))
+                Path(clip).write_bytes(b"rebuilt")
+
+            def fake_concat(clips, out_path, workdir):
+                concat_calls.append(Path(out_path))
+                Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_path).write_bytes(b"final")
+
+            def fake_burn(video, srt, out_path, style=None):
+                burn_calls.append((Path(video), Path(srt), Path(out_path), style))
+
+            out_text = io.StringIO()
+            with (
+                mock.patch.object(cli, "build_shot_clip", side_effect=fake_build),
+                mock.patch.object(cli, "concat_clips", side_effect=fake_concat),
+                mock.patch.object(cli, "burn_subtitles", side_effect=fake_burn),
+                mock.patch.object(cli, "ffprobe_duration", side_effect=[1.2, 1.3]),
+                contextlib.redirect_stdout(out_text),
+            ):
+                code = cli.main(
+                    [
+                        "compose", str(demo_yaml),
+                        "--work", str(work),
+                        "-o", str(out),
+                        "--burn",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(out_text.getvalue())
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["srt"], str(out.with_suffix(".srt")))
+            self.assertEqual(payload["burned"], str(out.with_name("compose-demo-burned.mp4")))
+            self.assertEqual(payload["shots"][0]["clip_reused"], True)
+            self.assertEqual(len(build_calls), 0)  # clips reused
+            self.assertTrue(out.is_file())
+            srt = out.with_suffix(".srt").read_text(encoding="utf-8")
+            self.assertIn("第一镜旁白", srt)
+            self.assertIn("第二镜旁白，展示细节", srt)
+            self.assertEqual(len(burn_calls), 1)
+            video, srt_path, burned_path, style = burn_calls[0]
+            self.assertEqual(video, out)
+            self.assertEqual(srt_path, out.with_suffix(".srt"))
+            self.assertEqual(burned_path, out.with_name("compose-demo-burned.mp4"))
+            self.assertIsInstance(style, SubtitleStyle)
+            self.assertEqual(style.color, "#FFE866")
+            self.assertEqual(len(concat_calls), 1)
+
+            # 素材变化后片段失效重建；未指定 --burn 时不烧录
+            (audio_dir / "01-open.mp3").write_bytes(b"changed")
+            out_text2 = io.StringIO()
+            with (
+                mock.patch.object(cli, "build_shot_clip", side_effect=fake_build),
+                mock.patch.object(cli, "concat_clips", side_effect=fake_concat),
+                mock.patch.object(cli, "burn_subtitles", side_effect=fake_burn),
+                mock.patch.object(cli, "ffprobe_duration", side_effect=[1.2, 1.3]),
+                contextlib.redirect_stdout(out_text2),
+            ):
+                code = cli.main(
+                    [
+                        "compose", str(demo_yaml),
+                        "--work", str(work),
+                        "-o", str(out),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload2 = json.loads(out_text2.getvalue())
+            self.assertIsNone(payload2["burned"])
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(len(burn_calls), 1)
+
+    @unittest.skipUnless(_ffmpeg_available(), "ffmpeg 不可用，跳过真实合成验证")
+    def test_shot_clip_normalizes_real_media(self) -> None:
+        from autodemo import compose
+        from autodemo.av import ffmpeg, probe_media
+        from autodemo.schema import ComposeConfig
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.mp4"
+            ffmpeg([
+                "-f", "lavfi", "-i", "testsrc=duration=1:size=640x360:rate=25",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", str(source),
+            ])
+            clip = root / "clips" / "01-x.mp4"
+            compose.build_shot_clip(
+                source, source, target=2.5, out=clip, lead=0.5,
+                spec=ComposeConfig(size="1280x720", fps=25),
+            )
+            self.assertEqual(probe_media(clip)["has_video"], True)
+            width, height = _probe_stream_size(clip)
+            self.assertEqual((width, height), (1280, 720))
+            self.assertAlmostEqual(probe_media(clip)["duration"], 2.5, delta=0.15)
 
 
 if __name__ == "__main__":

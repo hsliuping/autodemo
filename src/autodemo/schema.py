@@ -73,6 +73,78 @@ QUALITY_KEYS = {
     "audio_truncation_tolerance",
     "min_subtitle_coverage",
 }
+COMPOSE_KEYS = {"size", "fps", "crf", "preset", "audio_bitrate"}
+X264_PRESETS = {
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+}
+AUDIO_BITRATE_RE = re.compile(r"^[1-9]\d*[kKmM]$")
+SUBTITLE_KEYS = {
+    "font",
+    "font_size",
+    "color",
+    "outline_color",
+    "outline",
+    "shadow",
+    "margin_v",
+    "margin_h",
+    "bold",
+    "align",
+}
+SUBTITLE_ALIGNS = (
+    "bottom",
+    "bottom_left",
+    "bottom_right",
+    "middle",
+    "middle_left",
+    "middle_right",
+    "top",
+    "top_left",
+    "top_right",
+)
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+@dataclass
+class ComposeConfig:
+    """成片规格：所有镜头统一缩放/补边到同一分辨率、帧率与编码参数。"""
+
+    size: str = "1920x1080"
+    fps: int = 30
+    crf: int = 20
+    preset: str = "veryfast"
+    audio_bitrate: str = "192k"
+
+    @property
+    def width(self) -> int:
+        return int(self.size.split("x")[0])
+
+    @property
+    def height(self) -> int:
+        return int(self.size.split("x")[1])
+
+
+@dataclass
+class SubtitleStyle:
+    """烧录字幕样式；font 为空时自动选择系统可用的中文字体。"""
+
+    font: str = ""
+    font_size: float = 14.0
+    color: str = "#FFFFFF"
+    outline_color: str = "#000000"
+    outline: float = 1.0
+    shadow: float = 0.0
+    margin_v: float = 18.0
+    margin_h: float = 40.0
+    bold: bool = False
+    align: str = "bottom"
 
 
 @dataclass
@@ -121,6 +193,8 @@ class Demo:
     shots: list[Shot] = field(default_factory=list)
     variables: dict[str, Any] = field(default_factory=dict)
     quality: QualityConfig = field(default_factory=QualityConfig)
+    compose: ComposeConfig = field(default_factory=ComposeConfig)
+    subtitle: SubtitleStyle = field(default_factory=SubtitleStyle)
 
 
 def _as_positive_int(value: Any, field_name: str, default: int) -> int:
@@ -588,6 +662,81 @@ def load_demo(
         ),
     )
 
+    compose_raw = d.get("compose") or {}
+    if not isinstance(compose_raw, dict):
+        raise ValueError("demo.compose 必须是映射")
+    unknown_compose = [key for key in compose_raw if key not in COMPOSE_KEYS]
+    if unknown_compose:
+        raise ValueError(f"demo.compose 包含未知字段：{', '.join(unknown_compose)}")
+    compose_size = compose_raw.get("size", ComposeConfig.size)
+    if (
+        not isinstance(compose_size, str)
+        or not SIZE_RE.fullmatch(compose_size)
+        or any(int(part) <= 0 for part in compose_size.split("x"))
+    ):
+        raise ValueError("demo.compose.size 必须是 WxH，例如 1920x1080")
+    compose_crf = compose_raw.get("crf", ComposeConfig.crf)
+    if isinstance(compose_crf, bool) or not isinstance(compose_crf, int) or not 0 <= compose_crf <= 51:
+        raise ValueError("demo.compose.crf 必须是 0-51 的整数")
+    compose_preset = compose_raw.get("preset", ComposeConfig.preset)
+    if compose_preset not in X264_PRESETS:
+        raise ValueError(f"demo.compose.preset 必须是：{', '.join(sorted(X264_PRESETS))}")
+    compose_bitrate = compose_raw.get("audio_bitrate", ComposeConfig.audio_bitrate)
+    if not isinstance(compose_bitrate, str) or not AUDIO_BITRATE_RE.fullmatch(compose_bitrate):
+        raise ValueError("demo.compose.audio_bitrate 必须是比特率字符串，例如 192k")
+    compose = ComposeConfig(
+        size=compose_size,
+        fps=_as_positive_int(compose_raw.get("fps"), "demo.compose.fps", ComposeConfig.fps),
+        crf=compose_crf,
+        preset=compose_preset,
+        audio_bitrate=compose_bitrate,
+    )
+
+    subtitle_raw = d.get("subtitle") or {}
+    if not isinstance(subtitle_raw, dict):
+        raise ValueError("demo.subtitle 必须是映射")
+    unknown_subtitle = [key for key in subtitle_raw if key not in SUBTITLE_KEYS]
+    if unknown_subtitle:
+        raise ValueError(f"demo.subtitle 包含未知字段：{', '.join(unknown_subtitle)}")
+    subtitle_font = subtitle_raw.get("font", SubtitleStyle.font)
+    if not isinstance(subtitle_font, str):
+        raise ValueError("demo.subtitle.font 必须是字符串")
+    subtitle_size = subtitle_raw.get("font_size", SubtitleStyle.font_size)
+    if not _is_number(subtitle_size) or float(subtitle_size) <= 0:
+        raise ValueError("demo.subtitle.font_size 必须是正数")
+    subtitle_color = subtitle_raw.get("color", SubtitleStyle.color)
+    if not isinstance(subtitle_color, str) or not HEX_COLOR_RE.fullmatch(subtitle_color):
+        raise ValueError("demo.subtitle.color 必须是 #RRGGBB 颜色")
+    subtitle_outline_color = subtitle_raw.get("outline_color", SubtitleStyle.outline_color)
+    if not isinstance(subtitle_outline_color, str) or not HEX_COLOR_RE.fullmatch(subtitle_outline_color):
+        raise ValueError("demo.subtitle.outline_color 必须是 #RRGGBB 颜色")
+    subtitle_bold = subtitle_raw.get("bold", SubtitleStyle.bold)
+    if not isinstance(subtitle_bold, bool):
+        raise ValueError("demo.subtitle.bold 必须是布尔值 true/false")
+    subtitle_align = subtitle_raw.get("align", SubtitleStyle.align)
+    if not isinstance(subtitle_align, str) or subtitle_align not in SUBTITLE_ALIGNS:
+        raise ValueError(f"demo.subtitle.align 必须是：{', '.join(SUBTITLE_ALIGNS)}")
+    subtitle = SubtitleStyle(
+        font=subtitle_font.strip(),
+        font_size=float(subtitle_size),
+        color=subtitle_color,
+        outline_color=subtitle_outline_color,
+        outline=_as_non_negative_number(
+            subtitle_raw.get("outline"), "demo.subtitle.outline", SubtitleStyle.outline
+        ),
+        shadow=_as_non_negative_number(
+            subtitle_raw.get("shadow"), "demo.subtitle.shadow", SubtitleStyle.shadow
+        ),
+        margin_v=_as_non_negative_number(
+            subtitle_raw.get("margin_v"), "demo.subtitle.margin_v", SubtitleStyle.margin_v
+        ),
+        margin_h=_as_non_negative_number(
+            subtitle_raw.get("margin_h"), "demo.subtitle.margin_h", SubtitleStyle.margin_h
+        ),
+        bold=subtitle_bold,
+        align=subtitle_align,
+    )
+
     return Demo(
         name=str(name),
         base_url=base_url.rstrip("/"),
@@ -613,4 +762,6 @@ def load_demo(
         shots=shots,
         variables=variables,
         quality=quality,
+        compose=compose,
+        subtitle=subtitle,
     )

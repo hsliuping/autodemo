@@ -90,6 +90,45 @@
             "audio_truncation_tolerance": { "type": "number", "minimum": 0, "default": 0.5 },
             "min_subtitle_coverage": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.9 }
           }
+        },
+        "compose": {
+          "type": "object",
+          "description": "成片规格：所有镜头统一缩放/补边到同一分辨率、帧率与编码参数。",
+          "additionalProperties": false,
+          "properties": {
+            "size": { "type": "string", "pattern": "^[1-9][0-9]*x[1-9][0-9]*$", "default": "1920x1080", "description": "成片分辨率，例如 1920x1080；素材等比缩放并补黑边。" },
+            "fps": { "type": "integer", "minimum": 1, "default": 30, "description": "成片帧率。" },
+            "crf": { "type": "integer", "minimum": 0, "maximum": 51, "default": 20, "description": "libx264 恒定质量因子，越小越清晰。" },
+            "preset": {
+              "type": "string",
+              "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+              "default": "veryfast",
+              "description": "libx264 编码预设。"
+            },
+            "audio_bitrate": { "type": "string", "pattern": "^[1-9][0-9]*[kKmM]$", "default": "192k", "description": "AAC 音频码率，例如 192k。" }
+          }
+        },
+        "subtitle": {
+          "type": "object",
+          "description": "烧录字幕样式（--burn）。",
+          "additionalProperties": false,
+          "properties": {
+            "font": { "type": "string", "minLength": 1, "description": "字幕字体名；缺省自动选择系统可用中文字体。" },
+            "font_size": { "type": "number", "exclusiveMinimum": 0, "default": 14, "description": "基准字号（按 288 脚本高度随输出分辨率等比缩放）。" },
+            "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "default": "#FFFFFF", "description": "文字颜色 #RRGGBB。" },
+            "outline_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "default": "#000000", "description": "描边颜色 #RRGGBB。" },
+            "outline": { "type": "number", "minimum": 0, "default": 1, "description": "描边宽度。" },
+            "shadow": { "type": "number", "minimum": 0, "default": 0, "description": "阴影深度。" },
+            "margin_v": { "type": "number", "minimum": 0, "default": 18, "description": "距画面上下边缘的边距。" },
+            "margin_h": { "type": "number", "minimum": 0, "default": 40, "description": "距画面左右边缘的边距。" },
+            "bold": { "type": "boolean", "default": false, "description": "是否加粗。" },
+            "align": {
+              "type": "string",
+              "enum": ["bottom", "bottom_left", "bottom_right", "middle", "middle_left", "middle_right", "top", "top_left", "top_right"],
+              "default": "bottom",
+              "description": "字幕对齐位置。"
+            }
+          }
         }
       }
     },

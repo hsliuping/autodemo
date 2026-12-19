@@ -92,6 +92,24 @@
 
 **实测**：`build templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 -o out/vi01/value-investing-01.mp4 --artifacts --title ... --subtitle ...` 复用素材快速重合成并导出 9 关键帧 + 9 卡片 + 封面 + 11 页 PPTX + 文字稿 + manifest；PPTX 可用 python-pptx 重开校验（16:9、备注含旁白），封面/卡片为 1920×1080。
 
+## M7（P2）：视频合成与烧录字幕 ✅ 已完成（2026-12-19）
+
+**依据**：requirements「一套动作图 → 成片交付」的收口环节：统一成片规格、可配置硬字幕样式、片段级缓存复用，并让 `compose` 独立完成 SRT + 烧录。
+
+**改动**
+
+- `schema.py`：新增 `ComposeConfig`（`size/fps/crf/preset/audio_bitrate`，默认 `1920x1080/30/20/veryfast/192k`）与 `SubtitleStyle`（`font/font_size/color/outline_color/outline/shadow/margin_v/margin_h/bold/align`，默认白字黑边底部居中）；`load_demo` 校验未知字段、尺寸格式、crf 0-51、x264 preset 枚举、比特率格式、颜色 `#RRGGBB`、对齐枚举等，错误统一 `ValueError`（退出码 2）。
+- `compose.py`：镜头片段按 `demo.compose` 归一化：`tpad` 定格补足 + `fps` + `scale=size:force_original_aspect_ratio=decrease` + `pad` 居中黑边 + `setsar=1` + `format=yuv420p`；音频 `adelay` + `apad`，`x264 -preset/-crf` 与 `aac -b:a`；新增 `clip_cache_key`；`concat_clips` 与 `burn_subtitles` 输出带 `-movflags +faststart`；`burn_subtitles` 按 `SubtitleStyle` 生成 libass `force_style`。
+- `subtitles.py`：新增 `resolve_subtitle_font`（跨平台字体探测回退）、`ass_color`（`#RRGGBB → &H00BBGGRR`）、`build_force_style`（字体/颜色/描边/阴影/加粗/对齐/边距）。
+- `cache.py`：新增公共 `cache_key(payload)`。
+- `cli.py`：`build`/`compose` 每条镜头片段按缓存键复用（`[合成] ...（复用已有片段）`），报告 `shots[]` 增加 `clip_reused`；`compose` 现在生成 SRT + 字幕质检 findings，新增 `--burn`；`--json` 模式下进度日志统一走 stderr，stdout 仅保留可解析 JSON；`build --burn` 使用 `demo.subtitle`。
+- `extension/schemas/autodemo.schema.json`：同步 `demo.compose` 与 `demo.subtitle` 校验及枚举。
+- 向后兼容：`compose`/`subtitle` 均可省略（默认值即旧行为）；`templates/` 样板无需改动。
+
+**测试**：新增 `ComposeSpecAndBurnTests`（9 项）：默认值/解析/非法字段校验、滤镜与编码参数（tpad/fps/scale/pad/setsar/adelay、crf/preset/bitrate）、concat `+faststart`、force_style 颜色/对齐/加粗与字体探测回退、clip 缓存键复用与失效、`compose --burn --json` 端到端（复用片段、SRT、findings、烧录调用与样式透传、改音频后仅重建该镜）、真实 ffmpeg 归一化到 1280×720/25fps 且时长对齐。全量 83 个 Python 测试与 20 个 Node 测试通过。
+
+**实测**：`compose templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 --out out/vi01/value-investing-01.mp4 --burn` 复用 9 个已有片段（无重编码），成片 283.7s / 1920×1080 / 30fps / H.264+AAC，moov 前置；默认样式烧录字为白字黑边底部居中，抽帧 6s/130s 目检无溢出；自定义样式（`#FFE866` 加粗右下角）抽帧确认颜色、对齐与加粗生效。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。

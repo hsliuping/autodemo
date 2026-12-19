@@ -29,6 +29,11 @@ def _digest(payload: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def cache_key(payload: dict) -> dict:
+    """Build a cache key entry from an arbitrary input payload (e.g. clip inputs)."""
+    return {"key": _digest(payload), "inputs": payload}
+
+
 def artifact_key(
     demo: Demo,
     shot: Shot,
