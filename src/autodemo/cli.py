@@ -18,6 +18,7 @@ from .artifacts import export_artifacts
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
+from .preflight import require_preflight, run_preflight
 from .qc import check_subtitles, check_video_quality
 from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
@@ -196,6 +197,8 @@ def _record_run(args) -> tuple[Demo, list]:
     demo = load_demo(args.demo, args.context)
     only = _parse_only(args.only)
     _validate_only(demo, only)
+    if not demo.preflight.empty:
+        require_preflight(demo, log=print)
 
     from .record import record_shots
 
@@ -207,6 +210,43 @@ def _record_run(args) -> tuple[Demo, list]:
         evidence_dir=getattr(args, "evidence_dir", None),
     )
     return demo, recordings
+
+
+def _preflight(args) -> dict:
+    demo = load_demo(args.demo, args.context)
+    if demo.preflight.empty:
+        print(f"[前置检查] {demo.name} 未配置 demo.preflight")
+        return {
+            "status": "ok",
+            "demo": demo.name,
+            "platform": demo.platform,
+            "checks": [],
+            "exit_code": 0,
+        }
+    result = run_preflight(demo, log=print)
+    if result["ok"]:
+        return {
+            "status": "ok",
+            "demo": demo.name,
+            "platform": demo.platform,
+            "checks": result["checks"],
+            "exit_code": 0,
+        }
+    summary = "；".join(
+        f"{check['kind']} {check['target']}：{check['detail']}" for check in result["failed"]
+    )
+    return {
+        "status": "failed",
+        "demo": demo.name,
+        "platform": demo.platform,
+        "checks": result["checks"],
+        "error": {
+            "code": "ENVIRONMENT",
+            "message": f"环境前置检查未通过（{len(result['failed'])} 项）：{summary}",
+            "type": "PreflightError",
+        },
+        "exit_code": 1,
+    }
 
 
 def _record(args) -> dict:
@@ -620,6 +660,9 @@ def _build(args) -> dict:
                 "type": type(exc).__name__,
             },
         }
+        checks = getattr(exc, "checks", None)
+        if checks:
+            report["preflight"] = checks
         _write_report(report_path, report)
         try:
             write_failure_context(report_path.parent, report)
@@ -840,6 +883,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
     p.set_defaults(func=_validate)
 
+    p = sub.add_parser("preflight", parents=[common], help="执行 demo.preflight 环境前置检查")
+    p.add_argument("demo", help="demo.yaml 路径")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.set_defaults(func=_preflight)
+
     p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm；win32 平台为 mp4）")
     p.add_argument("demo", help="demo.yaml 路径")
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
@@ -971,6 +1019,9 @@ def main(argv: Iterable[str] | None = None) -> int:
                         "type": type(exc).__name__,
                     },
                 }
+                checks = getattr(exc, "checks", None)
+                if checks:
+                    report["preflight"] = checks
             print(json.dumps(report, ensure_ascii=False, indent=2))
         print(f"[错误] {exc}", file=sys.stderr)
         return exit_code

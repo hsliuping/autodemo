@@ -128,6 +128,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | --- | --- |
 | `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖、多格式产物依赖为可选项） |
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
+| `autodemo preflight <demo.yaml>` | 只跑 `preflight` 环境前置检查（环境变量/文件/TCP/HTTP），不录制不构建 |
 | `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → SRT + 成片；`--burn` 时增加硬字幕版本） |
@@ -139,7 +140,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 
 | 参数 | 可用命令 | 作用 |
 | --- | --- | --- |
-| `--context <json>` | `record/voice/compose/build/export/build-all` | 加载外部系统生成的通用上下文和变量 |
+| `--context <json>` | `preflight/record/voice/compose/build/export/build-all` | 加载外部系统生成的通用上下文和变量 |
 | `--only <shot-id>` | `record/voice/build` | 只强制重建指定镜头；可重复传入，也可用逗号分隔 |
 | `--force` | `record/voice/build` | 强制重建全部镜头素材 |
 | `--burn` | `build/compose/build-all` | 额外输出硬字幕版本（按 `demo.subtitle` 样式烧录） |
@@ -199,6 +200,55 @@ shots:         # 每个镜头：id + narration + steps
 | 截图存档 | `- screenshot: assets/step1.png` |
 
 镜头 ID 只能使用字母、数字、下划线和连字符，并且在同一个 YAML 中必须唯一。
+
+## 脚本复用与环境前置检查（M8）
+
+重复的登录、关闭公告、等待加载等步骤可以抽取成组件，跨文件复用：
+
+```yaml
+include:                       # 相对当前文件路径，可嵌套；检测循环引用
+  - shared/common.yaml         # 仅允许顶层键 include/components/setup/preflight
+
+components:
+  login:
+    params: [password]                       # 必填参数列表
+    # 或 params: {username: demo, password: null}  # null 表示必填，其余为默认值
+    steps:
+      - goto: /login
+      - fill: {selector: "#username", text: "{{ env.AUTODEMO_USER }}"}
+      - fill: {selector: "#password", text: "{{ args.password }}"}
+      - click: "text=登录"
+      - wait_for: ".dashboard"
+
+setup:
+  - use: {name: login, args: {password: "{{ env.AUTODEMO_PASS }}"}}   # 也可写 - use: login
+
+shots:
+  - id: home
+    narration: 登录后进入首页。
+    steps:
+      - wait_for: ".home"
+```
+
+- 组件体用 `{{ args.参数名 }}` 引用参数（布尔转 `true/false`），展开后再参与全局变量与环境变量渲染；组件可嵌套 `use`，循环引用、未定义组件、缺参/多参均在 `validate`/加载期报错（退出码 2）。
+- 多文件重复定义同名组件会报错；include 的 `setup` 在前、主文件 `setup` 追加在后。
+
+录制前环境前置检查（YAML 顶层 `preflight:`，失败归类为 `ENVIRONMENT`，不会误判成选择器问题）：
+
+```yaml
+preflight:
+  env: [AUTODEMO_USER, AUTODEMO_PASS]        # 必须已设置且非空
+  files: [demo/demo-context.json]            # 相对主 YAML 目录的文件必须存在
+  tcp:
+    - 127.0.0.1:3000                          # 或 {host: 127.0.0.1, port: 3000, timeout: 3}
+  http:
+    - /health                                 # 相对 demo.base_url；缺省接受 2xx/3xx
+    - {url: /api/status, expect_status: 200, contains: ok, timeout: 5}
+    - {url: /missing, expect_status: [404, 410]}
+```
+
+- `autodemo preflight demo.yaml --json` 只跑检查并返回 `{status, checks, exit_code}`（任一失败退出码 `1`、`error.code=ENVIRONMENT`、`type=PreflightError`）；全部通过退出码 `0`。
+- `record`/`build` 等执行前自动运行 `preflight`：未通过时**不开始录制**，报告附带 `preflight` 检查明细，`failure-context` 的建议动作会提示先按失败项准备环境。
 
 ## Windows 桌面应用（platform: win32）
 
@@ -274,7 +324,7 @@ shots:
 }
 ```
 
-失败时报告至少包含 `status: "failed"` 和错误信息；录制失败还会在素材目录生成 `<序号>-<shot-id>.error.png` 与 `.error.html`，方便 AI 或人工定位选择器、弹窗和页面状态问题。
+失败时报告至少包含 `status: "failed"` 和错误信息；`error.code` 区分 `VALIDATION`（YAML/参数）、`ENVIRONMENT`（前置检查未通过，报告另附 `preflight` 检查明细）、`SELECTOR`（选择器失效）等类别。录制失败还会在素材目录生成 `<序号>-<shot-id>.error.png` 与 `.error.html`，方便 AI 或人工定位选择器、弹窗和页面状态问题。
 
 ## 合成规格与字幕样式（M7）
 

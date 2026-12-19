@@ -132,6 +132,80 @@
         }
       }
     },
+    "include": {
+      "type": "array",
+      "description": "引入其它 YAML 的 components/setup/preflight（路径相对当前文件）。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "components": {
+      "type": "object",
+      "description": "命名组件：步骤中用 use 引用，参数用 {{ args.名称 }} 引用。",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_.-]*$": { "$ref": "#/definitions/component" }
+      }
+    },
+    "preflight": {
+      "type": "object",
+      "description": "录制前环境前置检查：区分环境未就绪与选择器失效。",
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "必须已设置且非空的环境变量名。"
+        },
+        "files": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "必须存在的文件路径（相对 demo.yaml）。"
+        },
+        "tcp": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host", "port"],
+                "properties": {
+                  "host": { "type": "string", "minLength": 1 },
+                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  "timeout": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              }
+            ]
+          },
+          "description": "必须可连接的 TCP 端口（host:port 或映射）。"
+        },
+        "http": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["url"],
+                "properties": {
+                  "url": { "type": "string", "minLength": 1 },
+                  "expect_status": {
+                    "oneOf": [
+                      { "type": "integer", "minimum": 100, "maximum": 599 },
+                      { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 } }
+                    ]
+                  },
+                  "contains": { "type": "string", "minLength": 1 },
+                  "timeout": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              }
+            ]
+          },
+          "description": "必须可访问的 HTTP 接口（相对地址会拼到 demo.base_url）。"
+        }
+      }
+    },
     "setup": {
       "type": "array",
       "description": "每个镜头开拍前运行一次的预置步骤（如登录），不导出画面。",
@@ -163,6 +237,21 @@
     }
   },
   "definitions": {
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps"],
+      "properties": {
+        "params": {
+          "oneOf": [
+            { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            { "type": "object", "additionalProperties": true }
+          ],
+          "description": "参数名列表（必填）或（参数名 → 默认值）。"
+        },
+        "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/step" } }
+      }
+    },
     "windowSpec": {
       "type": "object",
       "additionalProperties": false,
@@ -337,6 +426,21 @@
             }
           ],
           "description": "截图（win32）。"
+        },
+        "use": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "args": { "type": "object", "additionalProperties": true }
+              }
+            }
+          ],
+          "description": "引用 components 中定义的组件（展开后为内联步骤）。"
         },
         "full_page": { "type": "boolean" },
         "wait_until": { "type": "string", "enum": ["commit", "domcontentloaded", "load", "networkidle"] },

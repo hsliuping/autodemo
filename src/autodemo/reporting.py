@@ -13,6 +13,7 @@ SUGGESTED_ACTIONS = {
     "VALIDATION": "按报错修正 YAML 或上下文配置",
     "TOOL": "安装缺失依赖（ffmpeg / playwright 等）或设置 AUTODEMO_*_BIN 环境变量",
     "DESKTOP": "确认目标窗口已启动且可见，检查 desktop.size、DPI 缩放与窗口枚举信息",
+    "ENVIRONMENT": "按 preflight 失败项准备环境：启动服务/端口、导出环境变量、准备文件或修正 base_url 后重跑；这不是选择器问题",
     "UNKNOWN": "查看 evidence 目录中的截图与日志后重跑该镜头",
 }
 
@@ -25,6 +26,9 @@ def write_report(path: str | Path, report: dict[str, Any]) -> None:
 
 def classify_error(exc: BaseException) -> str:
     """Best-effort stable error category for Agent consumption."""
+    explicit = getattr(exc, "code", None)
+    if isinstance(explicit, str) and explicit:
+        return explicit
     if isinstance(exc, ValueError):
         return "VALIDATION"
     text = f"{type(exc).__name__}: {exc}".lower()

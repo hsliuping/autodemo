@@ -110,6 +110,22 @@
 
 **实测**：`compose templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 --out out/vi01/value-investing-01.mp4 --burn` 复用 9 个已有片段（无重编码），成片 283.7s / 1920×1080 / 30fps / H.264+AAC，moov 前置；默认样式烧录字为白字黑边底部居中，抽帧 6s/130s 目检无溢出；自定义样式（`#FFE866` 加粗右下角）抽帧确认颜色、对齐与加粗生效。
 
+## M8（P2）：脚本复用 + 环境前置检查 ✅ 已完成（2026-12-19）
+
+**依据**：requirements「脚本复用」与「环境未就绪与选择器失效分离」：消除重复登录/关公告/等待加载逻辑，录制前确认环境变量、文件、端口和 HTTP 就绪。
+
+**改动**
+
+- 新增 `src/autodemo/components.py`：`load_document` 递归合并 `include`（相对路径、循环检测、include 文件仅允许 `include/components/setup/preflight`，跨文件重复组件报错，合并顺序 includes 在前、主文件 setup 追加，include 的 `preflight.files` 相对该文件目录解析）；`expand_components` 展开 `use` 组件（`params` 参数名列表或 `{名: 默认值|null}`，`null` 表示必填；组件体用 `{{ args.名 }}`，支持嵌套 `use`，校验未定义组件、循环引用、缺参/多参/非法键）。
+- `schema.py`：`load_demo` 先合并 include、展开组件，再走变量渲染与既有校验；新增顶层 `preflight` 配置 `PreflightConfig`（`env/files/tcp/http`，拒绝未知字段；`tcp` 支持 `host:port` 或 `{host,port,timeout}`；`http` 支持 URL 或 `{url,expect_status,contains,timeout}`，状态码可单值或列表、缺省接受 2xx/3xx）。
+- 新增 `src/autodemo/preflight.py`：`run_preflight/require_preflight` 实际检查环境变量、文件、TCP 连接与 HTTP（urllib GET，含 `expect_status`/`contains` 判定）；失败抛 `PreflightError`（`code="ENVIRONMENT"`、携带 `checks`）。
+- `reporting.py`：`classify_error` 优先识别异常自带 `code`；`SUGGESTED_ACTIONS[ENVIRONMENT]` 提示按 preflight 失败项准备环境并说明不是选择器问题。
+- `cli.py`：新增 `preflight <demo.yaml>` 子命令（`--context`、`--json`，失败退出码 1、`error.code=ENVIRONMENT`）；`record/build` 执行前对非空 `preflight` 自动检查，未通过立即失败并停止录制；失败报告与 `failure-context` 附带 preflight 检查明细；`--json` 下日志走 stderr 保持 stdout 纯 JSON。
+- `extension/schemas/autodemo.schema.json`：补全 `include`、`components`（含 `params`/`steps` 与 `use` 步骤）及 `preflight` 校验。
+- 向后兼容：不写 `include/components/preflight` 时行为不变；`preflight` 为顶层键（与 `demo/setup/shots` 并列）。
+
+**测试**：新增 `ComponentAndPreflightTests`（7 项）：组件参数默认值/必填/嵌套 `use`/env 渲染、include 合并与循环/非法顶层键/重复组件报错、7 类组件校验错误、preflight 配置解析与 12 类非法输入、真实本地 HTTP/TCP/文件/环境变量检查（含 4xx 预期通过、失败明细、`PreflightError` 与 `ENVIRONMENT` 分类）、CLI `preflight` JSON 与退出码、`build` 环境未就绪时不录制且报告/失败上下文带 preflight 信息。全量 90 个 Python 测试与 20 个 Node 测试通过。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。

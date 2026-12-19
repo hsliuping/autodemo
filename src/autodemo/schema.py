@@ -7,8 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from .components import expand_components, load_document
 from .context import load_context, render_value
 from .qc import QualityConfig
 
@@ -154,6 +153,20 @@ class Viewport:
 
 
 @dataclass
+class PreflightConfig:
+    """录制前环境前置检查（均由 demo.preflight 声明）。"""
+
+    env: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    tcp: list[dict[str, Any]] = field(default_factory=list)
+    http: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.env or self.files or self.tcp or self.http)
+
+
+@dataclass
 class DesktopConfig:
     size: str = "1920x1080"
     fps: int = 30
@@ -195,6 +208,7 @@ class Demo:
     quality: QualityConfig = field(default_factory=QualityConfig)
     compose: ComposeConfig = field(default_factory=ComposeConfig)
     subtitle: SubtitleStyle = field(default_factory=SubtitleStyle)
+    preflight: PreflightConfig = field(default_factory=PreflightConfig)
 
 
 def _as_positive_int(value: Any, field_name: str, default: int) -> int:
@@ -203,6 +217,14 @@ def _as_positive_int(value: Any, field_name: str, default: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field_name} 必须是正整数")
     return value
+
+
+def _as_positive_seconds(value: Any, field_name: str, default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"{field_name} 必须是正数秒")
+    return float(value)
 
 
 def _as_non_negative_number(value: Any, field_name: str, default: float) -> float:
@@ -432,6 +454,136 @@ def _validate_steps(steps_raw: Any, location: str, platform: str = "web") -> lis
     return steps
 
 
+PREFLIGHT_KEYS = {"env", "files", "tcp", "http"}
+
+
+def _parse_port(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise ValueError(f"{field_name} 必须是 1-65535 的整数端口")
+    return value
+
+
+def _parse_status_codes(value: Any, field_name: str) -> list[int]:
+    items = value if isinstance(value, list) else [value]
+    if not items:
+        raise ValueError(f"{field_name} 不能为空")
+    codes: list[int] = []
+    for item in items:
+        if isinstance(item, bool) or not isinstance(item, int) or not 100 <= item <= 599:
+            raise ValueError(f"{field_name} 必须是 100-599 的 HTTP 状态码或状态码列表")
+        codes.append(item)
+    return sorted(set(codes))
+
+
+def _parse_preflight(raw: Any, base_dir: Path) -> PreflightConfig:
+    if raw is None:
+        return PreflightConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("preflight 必须是映射")
+    unknown = [key for key in raw if key not in PREFLIGHT_KEYS]
+    if unknown:
+        raise ValueError(f"preflight 包含未知字段：{', '.join(unknown)}")
+
+    env_raw = raw.get("env", [])
+    if env_raw is None:
+        env_raw = []
+    if not isinstance(env_raw, list) or any(
+        not isinstance(item, str) or not item.strip() for item in env_raw
+    ):
+        raise ValueError("preflight.env 必须是非空环境变量名列表")
+    env = [item.strip() for item in env_raw]
+
+    files_raw = raw.get("files", [])
+    if files_raw is None:
+        files_raw = []
+    if not isinstance(files_raw, list) or any(
+        not isinstance(item, str) or not item.strip() for item in files_raw
+    ):
+        raise ValueError("preflight.files 必须是非空文件路径字符串列表")
+    files: list[str] = []
+    for item in files_raw:
+        item = item.strip()
+        candidate = Path(item)
+        if "{{" not in item and not candidate.is_absolute():
+            item = str((base_dir / candidate).resolve())
+        files.append(item)
+
+    tcp_raw = raw.get("tcp", [])
+    if tcp_raw is None:
+        tcp_raw = []
+    if not isinstance(tcp_raw, list):
+        raise ValueError("preflight.tcp 必须是列表")
+    tcp: list[dict[str, Any]] = []
+    for index, item in enumerate(tcp_raw, 1):
+        location = f"preflight.tcp 第 {index} 项"
+        if isinstance(item, str) and item.strip():
+            text = item.strip()
+            if ":" not in text:
+                raise ValueError(f"{location} 必须是 host:port 字符串或包含 host/port 的映射")
+            host, port_text = text.rsplit(":", 1)
+            if not host.strip() or not port_text.strip().isdigit():
+                raise ValueError(f"{location} 必须是 host:port 字符串或包含 host/port 的映射")
+            tcp.append({"host": host.strip(), "port": _parse_port(int(port_text), f"{location} port"), "timeout": 3.0})
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(f"{location} 必须是 host:port 字符串或包含 host/port 的映射")
+        unknown_tcp = [key for key in item if key not in {"host", "port", "timeout"}]
+        if unknown_tcp:
+            raise ValueError(f"{location} 包含未知字段：{', '.join(unknown_tcp)}")
+        host = item.get("host")
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError(f"{location} 的 host 必须是非空字符串")
+        if "port" not in item:
+            raise ValueError(f"{location} 缺少 port")
+        timeout = _as_positive_seconds(item.get("timeout"), f"{location} timeout", 3.0)
+        tcp.append(
+            {
+                "host": host.strip(),
+                "port": _parse_port(item["port"], f"{location} port"),
+                "timeout": timeout,
+            }
+        )
+
+    http_raw = raw.get("http", [])
+    if http_raw is None:
+        http_raw = []
+    if not isinstance(http_raw, list):
+        raise ValueError("preflight.http 必须是列表")
+    http: list[dict[str, Any]] = []
+    for index, item in enumerate(http_raw, 1):
+        location = f"preflight.http 第 {index} 项"
+        if isinstance(item, str) and item.strip():
+            http.append(
+                {"url": item.strip(), "expect_status": None, "contains": None, "timeout": 5.0}
+            )
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(f"{location} 必须是 URL 字符串或包含 url 的映射")
+        unknown_http = [key for key in item if key not in {"url", "expect_status", "contains", "timeout"}]
+        if unknown_http:
+            raise ValueError(f"{location} 包含未知字段：{', '.join(unknown_http)}")
+        url = item.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise ValueError(f"{location} 的 url 必须是非空字符串")
+        expect_status = None
+        if "expect_status" in item and item["expect_status"] is not None:
+            expect_status = _parse_status_codes(item["expect_status"], f"{location} 的 expect_status")
+        contains = item.get("contains")
+        if contains is not None and (not isinstance(contains, str) or not contains):
+            raise ValueError(f"{location} 的 contains 必须是非空字符串")
+        timeout = _as_positive_seconds(item.get("timeout"), f"{location} timeout", 5.0)
+        http.append(
+            {
+                "url": url.strip(),
+                "expect_status": expect_status,
+                "contains": contains,
+                "timeout": timeout,
+            }
+        )
+
+    return PreflightConfig(env=env, files=files, tcp=tcp, http=http)
+
+
 def load_demo(
     path: str | Path,
     context_path: str | Path | None = None,
@@ -439,15 +591,7 @@ def load_demo(
     allow_unresolved_env: bool = False,
 ) -> Demo:
     demo_path = Path(path)
-    try:
-        data = yaml.safe_load(demo_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ValueError(f"demo 文件不存在: {demo_path}") from exc
-    except yaml.YAMLError as exc:
-        raise ValueError(f"demo 文件不是合法 YAML: {demo_path}\n{exc}") from exc
-
-    if not isinstance(data, dict):
-        raise ValueError("demo 文件必须是 YAML 映射")
+    data = expand_components(load_document(demo_path))
 
     context = load_context(context_path)
     d = data.get("demo")
@@ -737,6 +881,8 @@ def load_demo(
         align=subtitle_align,
     )
 
+    preflight = _parse_preflight(data.get("preflight"), demo_path.resolve().parent)
+
     return Demo(
         name=str(name),
         base_url=base_url.rstrip("/"),
@@ -764,4 +910,5 @@ def load_demo(
         quality=quality,
         compose=compose,
         subtitle=subtitle,
+        preflight=preflight,
     )

@@ -2538,5 +2538,499 @@ class ComposeSpecAndBurnTests(unittest.TestCase):
             self.assertAlmostEqual(probe_media(clip)["duration"], 2.5, delta=0.15)
 
 
+class _PreflightHandler(http.server.BaseHTTPRequestHandler):
+    ROUTES = {
+        "/ok": (200, '{"status":"ok"}', "application/json; charset=utf-8"),
+        "/plain": (200, "hello", "text/plain; charset=utf-8"),
+        "/down": (503, "maintenance", "text/plain; charset=utf-8"),
+    }
+
+    def do_GET(self) -> None:  # noqa: N802
+        status, body, content_type = self.ROUTES.get(
+            self.path.split("?", 1)[0], (404, "not found", "text/plain; charset=utf-8")
+        )
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_args) -> None:  # 静默测试输出
+        return
+
+
+class ComponentAndPreflightTests(unittest.TestCase):
+    """M8 脚本复用（include/components）与环境前置检查（preflight）。"""
+
+    @staticmethod
+    def _write(root: Path, name: str, text: str) -> Path:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _component_demo(components: str, steps: str, setup: str = "") -> str:
+        return (
+            "components:\n"
+            + components
+            + "demo:\n  name: comp\n  base_url: http://127.0.0.1:9\n"
+            + setup
+            + "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n"
+            + steps
+        )
+
+    @staticmethod
+    def _preflight_demo(block: str, base_url: str = "http://127.0.0.1:9") -> str:
+        return (
+            "demo:\n"
+            "  name: pf\n"
+            f"  base_url: {base_url}\n"
+            + block
+            + "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n      - wait: 0.1\n"
+        )
+
+    def test_components_expand_args_defaults_and_nested_use(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo_yaml = self._write(
+                root,
+                "demo.yaml",
+                self._component_demo(
+                    "  goto_page:\n"
+                    "    steps:\n"
+                    "      - goto: \"{{ args.path }}\"\n"
+                    "  login:\n"
+                    "    params:\n"
+                    "      path: /login\n"
+                    "      account: guest\n"
+                    "      password: null\n"
+                    "    steps:\n"
+                    "      - use: {name: goto_page, args: {path: \"{{ args.path }}\"}}\n"
+                    "      - fill: {selector: \"#user\", text: \"{{ args.account }}\"}\n"
+                    "      - fill: {selector: \"#pwd\", text: \"{{ args.password }}\"}\n"
+                    "      - click: \"text=登录\"\n"
+                    "      - wait: 0.1\n",
+                    "      - use: {name: login, args: {account: 李四, password: p2}}\n"
+                    "      - wait: 0.2\n",
+                    setup="setup:\n  - use: {name: login, args: {password: \"{{ env.DEMO_PASSWORD }}\"}}\n",
+                ),
+            )
+            with mock.patch.dict(os.environ, {"DEMO_PASSWORD": "s3cret"}):
+                demo = load_demo(demo_yaml)
+            setup_actions = [next(key for key in step if key not in ("timeout", "wait_until")) for step in demo.setup]
+            self.assertEqual(setup_actions, ["goto", "fill", "fill", "click", "wait"])
+            self.assertEqual(demo.setup[0]["goto"], "/login")
+            self.assertEqual(demo.setup[1]["fill"]["selector"], "#user")
+            self.assertEqual(demo.setup[1]["fill"]["text"], "guest")
+            self.assertEqual(demo.setup[2]["fill"]["text"], "s3cret")
+            shot_steps = demo.shots[0].steps
+            self.assertEqual(shot_steps[0]["goto"], "/login")
+            self.assertEqual(shot_steps[1]["fill"]["text"], "李四")
+            self.assertEqual(shot_steps[2]["fill"]["text"], "p2")
+            self.assertEqual(shot_steps[-1]["wait"], 0.2)
+
+    def test_include_merges_components_setup_preflight_and_detects_cycles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root, "sub/assets/marker.txt", "ok")
+            self._write(
+                root,
+                "sub/common.yaml",
+                "components:\n"
+                "  tap_ok:\n"
+                "    steps:\n"
+                "      - wait: 0.3\n"
+                "setup:\n"
+                "  - wait: 0.1\n"
+                "preflight:\n"
+                "  env: [COMP_SHARED_ENV]\n"
+                "  files: [assets/marker.txt]\n",
+            )
+            demo_yaml = self._write(
+                root,
+                "demo.yaml",
+                "include: [sub/common.yaml]\n"
+                "demo:\n  name: inc\n  base_url: http://127.0.0.1:9\n"
+                "setup:\n  - wait: 0.2\n"
+                "preflight:\n  env: [COMP_ROOT_ENV]\n"
+                "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n"
+                "      - use: tap_ok\n",
+            )
+            demo = load_demo(demo_yaml)
+            self.assertEqual([step["wait"] for step in demo.setup], [0.1, 0.2])
+            self.assertEqual(demo.shots[0].steps, [{"wait": 0.3}])
+            self.assertEqual(demo.preflight.env, ["COMP_SHARED_ENV", "COMP_ROOT_ENV"])
+            self.assertEqual(
+                demo.preflight.files,
+                [str((root / "sub" / "assets" / "marker.txt").resolve())],
+            )
+
+            # 循环 include
+            self._write(root, "cyc-a.yaml", "include: [cyc-b.yaml]\n")
+            self._write(root, "cyc-b.yaml", "include: [cyc-a.yaml]\n")
+            with self.assertRaisesRegex(ValueError, "循环引用"):
+                load_demo(root / "cyc-a.yaml")
+
+            # include 文件只允许 components/setup/preflight/include
+            self._write(root, "bad-inc.yaml", "shots: []\n")
+            bad_use = self._write(
+                root,
+                "bad-root.yaml",
+                "include: [bad-inc.yaml]\n"
+                "demo:\n  name: bad\n  base_url: http://127.0.0.1:9\n"
+                "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n      - wait: 0.1\n",
+            )
+            with self.assertRaisesRegex(ValueError, "不支持的顶层键：shots"):
+                load_demo(bad_use)
+
+            # 组件跨文件重复定义
+            self._write(
+                root,
+                "dup.yaml",
+                "components:\n  tap_ok:\n    steps:\n      - wait: 0.4\n",
+            )
+            dup_root = self._write(
+                root,
+                "dup-root.yaml",
+                "include: [sub/common.yaml, dup.yaml]\n"
+                "demo:\n  name: dup\n  base_url: http://127.0.0.1:9\n"
+                "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n      - wait: 0.1\n",
+            )
+            with self.assertRaisesRegex(ValueError, "组件重复定义：tap_ok"):
+                load_demo(dup_root)
+
+    def test_component_validation_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = [
+                (
+                    "unknown_use",
+                    self._component_demo(
+                        "  ok:\n    steps:\n      - wait: 0.1\n",
+                        "      - use: missing\n",
+                    ),
+                    "未定义的组件：missing",
+                ),
+                (
+                    "missing_arg",
+                    self._component_demo(
+                        "  login:\n    params: [password]\n    steps:\n"
+                        "      - fill: {selector: \"#pwd\", text: \"{{ args.password }}\"}\n",
+                        "      - use: login\n",
+                    ),
+                    "缺少必填参数：password",
+                ),
+                (
+                    "unknown_arg",
+                    self._component_demo(
+                        "  login:\n    params: [password]\n    steps:\n"
+                        "      - fill: {selector: \"#pwd\", text: \"{{ args.password }}\"}\n",
+                        "      - use: {name: login, args: {password: p, extra: 1}}\n",
+                    ),
+                    "未声明的参数：extra",
+                ),
+                (
+                    "cycle",
+                    self._component_demo(
+                        "  a:\n    steps:\n      - use: b\n"
+                        "  b:\n    steps:\n      - use: a\n",
+                        "      - use: a\n",
+                    ),
+                    "循环引用：a → b → a",
+                ),
+                (
+                    "use_extra_key",
+                    self._component_demo(
+                        "  ok:\n    steps:\n      - wait: 0.1\n",
+                        "      - use: ok\n        wait: 1\n",
+                    ),
+                    "只能包含 use 字段",
+                ),
+                (
+                    "unknown_component_field",
+                    self._component_demo(
+                        "  ok:\n    steps:\n      - wait: 0.1\n    extra: 1\n",
+                        "      - wait: 0.1\n",
+                    ),
+                    "未知字段：extra",
+                ),
+                (
+                    "empty_component_steps",
+                    self._component_demo(
+                        "  ok:\n    steps: []\n",
+                        "      - wait: 0.1\n",
+                    ),
+                    "steps 必须是非空步骤列表",
+                ),
+            ]
+            for name, text, message in cases:
+                with self.subTest(case=name):
+                    path = self._write(root, f"{name}.yaml", text)
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_demo(path)
+
+    def test_preflight_config_parsing_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            valid = self._write(
+                root,
+                "valid.yaml",
+                self._preflight_demo(
+                    "preflight:\n"
+                    "  env: [COMP_A]\n"
+                    "  files: [assets/x.txt]\n"
+                    "  tcp:\n"
+                    "    - 127.0.0.1:8791\n"
+                    "    - {host: localhost, port: 80, timeout: 1.5}\n"
+                    "  http:\n"
+                    "    - /health\n"
+                    "    - {url: /api/status, expect_status: [204, 200], contains: ok, timeout: 2}\n"
+                ),
+            )
+            demo = load_demo(valid)
+            self.assertEqual(demo.preflight.env, ["COMP_A"])
+            self.assertEqual(
+                demo.preflight.files, [str((root / "assets" / "x.txt").resolve())]
+            )
+            self.assertEqual(
+                demo.preflight.tcp,
+                [
+                    {"host": "127.0.0.1", "port": 8791, "timeout": 3.0},
+                    {"host": "localhost", "port": 80, "timeout": 1.5},
+                ],
+            )
+            self.assertEqual(demo.preflight.http[0]["expect_status"], None)
+            self.assertEqual(demo.preflight.http[0]["timeout"], 5.0)
+            self.assertEqual(demo.preflight.http[1]["expect_status"], [200, 204])
+            self.assertEqual(demo.preflight.http[1]["contains"], "ok")
+            self.assertEqual(demo.preflight.http[1]["timeout"], 2.0)
+
+            invalid_cases = [
+                ("preflight: {unknown: []}", "preflight 包含未知字段：unknown"),
+                ("preflight: {env: ['']}", "preflight.env"),
+                ("preflight: {files: ['']}", "preflight.files"),
+                ("preflight: {tcp: [nohost]}", "host:port"),
+                ("preflight: {tcp: [{host: h, port: 0}]}", "port 必须是 1-65535"),
+                ("preflight: {tcp: [{host: h, port: 80, timeout: 0}]}", "timeout 必须是正数秒"),
+                ("preflight: {tcp: [{host: h, port: 80, x: 1}]}", "未知字段：x"),
+                ("preflight: {http: ['' ]}", "preflight.http"),
+                ("preflight: {http: [{url: /a, expect_status: 99}]}", "100-599"),
+                ("preflight: {http: [{url: /a, contains: ''}]}", "contains 必须是非空字符串"),
+                ("preflight: {http: [{url: /a, timeout: -1}]}", "timeout 必须是正数秒"),
+                ("preflight: {http: [{url: /a, foo: 1}]}", "未知字段：foo"),
+            ]
+            for index, (block, message) in enumerate(invalid_cases):
+                with self.subTest(block=block):
+                    path = self._write(
+                        root, f"invalid-{index}.yaml", self._preflight_demo(block + "\n")
+                    )
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_demo(path)
+
+    def test_preflight_runner_checks_real_http_tcp_env_files(self) -> None:
+        import socket
+
+        from autodemo.preflight import PreflightError, require_preflight, run_preflight
+        from autodemo.reporting import SUGGESTED_ACTIONS, classify_error
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PreflightHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(16)
+        open_port = listener.getsockname()[1]
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        closed_port = closed.getsockname()[1]
+        closed.close()
+        http_port = server.server_address[1]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "exists.txt").write_text("ok", encoding="utf-8")
+                path = self._write(
+                    root,
+                    "demo.yaml",
+                    self._preflight_demo(
+                        "preflight:\n"
+                        "  env: [COMP_PRE_READY, COMP_PRE_MISSING]\n"
+                        "  files: [exists.txt, missing.txt]\n"
+                        "  tcp:\n"
+                        f"    - 127.0.0.1:{open_port}\n"
+                        f"    - 127.0.0.1:{closed_port}\n"
+                        "  http:\n"
+                        "    - /ok\n"
+                        "    - {url: /ok, contains: ok}\n"
+                        "    - {url: /plain, contains: ok}\n"
+                        "    - {url: /down}\n"
+                        "    - {url: /missing, expect_status: 404}\n",
+                        base_url=f"http://127.0.0.1:{http_port}",
+                    ),
+                )
+                with mock.patch.dict(os.environ, {"COMP_PRE_READY": "1"}, clear=False):
+                    os.environ.pop("COMP_PRE_MISSING", None)
+                    demo = load_demo(path)
+                    logs: list[str] = []
+                    result = run_preflight(demo, log=logs.append)
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(len(result["checks"]), 11)
+                    failed = {(check["kind"], check["target"]): check for check in result["failed"]}
+                    self.assertEqual(len(failed), 5)
+                    self.assertEqual(failed[("env", "COMP_PRE_MISSING")]["detail"], "未设置或为空")
+                    self.assertEqual(failed[("file", str(root / "missing.txt"))]["detail"], "文件不存在")
+                    self.assertIn("连接失败", failed[("tcp", f"127.0.0.1:{closed_port}")]["detail"])
+                    self.assertIn(
+                        "未包含 'ok'",
+                        failed[("http", f"http://127.0.0.1:{http_port}/plain")]["detail"],
+                    )
+                    self.assertIn(
+                        "HTTP 503",
+                        failed[("http", f"http://127.0.0.1:{http_port}/down")]["detail"],
+                    )
+                    ok_checks = [check for check in result["checks"] if check["ok"]]
+                    self.assertEqual(len(ok_checks), 6)
+                    self.assertTrue(any("HTTP 404" in check["detail"] for check in ok_checks))
+                    self.assertTrue(any(line.startswith("[前置检查] ") for line in logs))
+                    with self.assertRaises(PreflightError) as ctx:
+                        require_preflight(demo)
+                    exc = ctx.exception
+                    self.assertEqual(getattr(exc, "code", None), "ENVIRONMENT")
+                    self.assertEqual(classify_error(exc), "ENVIRONMENT")
+                    self.assertEqual(len(getattr(exc, "checks", [])), 11)
+                    self.assertIn("5 项", str(exc))
+                    self.assertIn("ENVIRONMENT", SUGGESTED_ACTIONS)
+
+                    passing = self._write(
+                        root,
+                        "passing.yaml",
+                        self._preflight_demo(
+                            "preflight:\n"
+                            "  env: [COMP_PRE_READY]\n"
+                            "  files: [exists.txt]\n"
+                            "  tcp:\n"
+                            f"    - 127.0.0.1:{open_port}\n"
+                            "  http:\n"
+                            "    - /ok\n",
+                            base_url=f"http://127.0.0.1:{http_port}",
+                        ),
+                    )
+                    ok_demo = load_demo(passing)
+                    ok_result = require_preflight(ok_demo)
+                    self.assertTrue(ok_result["ok"])
+                    self.assertEqual(ok_result["failed"], [])
+        finally:
+            listener.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_preflight_cli_command_json_and_exit_codes(self) -> None:
+        from autodemo import cli
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PreflightHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        http_port = server.server_address[1]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                base_url = f"http://127.0.0.1:{http_port}"
+
+                passing = self._write(
+                    root,
+                    "pass.yaml",
+                    self._preflight_demo("preflight:\n  http: [/ok]\n", base_url=base_url),
+                )
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(["preflight", str(passing), "--json"])
+                self.assertEqual(code, 0)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["status"], "ok")
+                self.assertEqual(len(payload["checks"]), 1)
+                self.assertTrue(payload["checks"][0]["ok"])
+                self.assertEqual(payload["checks"][0]["kind"], "http")
+                self.assertIn("[前置检查] http", err.getvalue())
+
+                failing = self._write(
+                    root,
+                    "fail.yaml",
+                    self._preflight_demo("preflight:\n  env: [COMP_PRE_CLI_MISSING]\n"),
+                )
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("COMP_PRE_CLI_MISSING", None)
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = cli.main(["preflight", str(failing), "--json"])
+                self.assertEqual(code, 1)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["status"], "failed")
+                self.assertEqual(payload["error"]["code"], "ENVIRONMENT")
+                self.assertEqual(payload["error"]["type"], "PreflightError")
+                self.assertEqual(payload["checks"][0]["kind"], "env")
+                self.assertFalse(payload["checks"][0]["ok"])
+
+                empty = self._write(
+                    root,
+                    "empty.yaml",
+                    "demo:\n  name: e\n  base_url: http://127.0.0.1:9\n"
+                    "shots:\n  - id: open\n    narration: 旁白。\n    steps:\n      - wait: 0.1\n",
+                )
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(["preflight", str(empty), "--json"])
+                self.assertEqual(code, 0)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["status"], "ok")
+                self.assertEqual(payload["checks"], [])
+                self.assertIn("未配置", err.getvalue())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_build_stops_before_recording_when_env_not_ready(self) -> None:
+        from autodemo import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo_yaml = self._write(
+                root,
+                "demo.yaml",
+                "demo:\n  name: preflight-fail\n  base_url: http://127.0.0.1:9\n"
+                "preflight:\n  env: [COMP_BUILD_NOT_READY_XYZ]\n"
+                "shots:\n  - id: one\n    narration: 旁白。\n    steps:\n      - wait: 0.1\n",
+            )
+            work = root / "work"
+            out = root / "dist"
+            buffer = io.StringIO()
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("COMP_BUILD_NOT_READY_XYZ", None)
+                with mock.patch(
+                    "autodemo.record.record_shots",
+                    side_effect=AssertionError("环境未就绪时不应开始录制"),
+                ):
+                    with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                        code = cli.main(
+                            ["build", str(demo_yaml), "--out", str(out), "--work", str(work), "--json"]
+                        )
+            self.assertEqual(code, 1)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload["status"], "failed")
+            self.assertEqual(payload["error"]["code"], "ENVIRONMENT")
+            self.assertTrue(payload["preflight"])
+            self.assertEqual(payload["preflight"][0]["kind"], "env")
+            self.assertFalse(payload["preflight"][0]["ok"])
+            on_disk = json.loads((work / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(on_disk["error"]["code"], "ENVIRONMENT")
+            self.assertEqual(len(on_disk["preflight"]), 1)
+            failure_context = json.loads((work / "failure-context.json").read_text(encoding="utf-8"))
+            self.assertTrue(
+                any("preflight" in action for action in failure_context["suggested_actions"])
+            )
+            self.assertFalse(out.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

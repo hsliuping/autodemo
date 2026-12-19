@@ -99,11 +99,17 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - `demo.subtitle`（`font/font_size/color/outline_color/outline/shadow/margin_v/margin_h/bold/align`）控制 `--burn` 硬字幕样式；`font` 留空自动探测系统 CJK 字体。
 - 素材已录好只需重出片/重烧字幕：CLI `autodemo compose demo.yaml --work <work> -o out.mp4 --burn --json`（不重录屏配音，输出 SRT 与字幕质检 findings）。
 
+## 脚本复用与环境前置检查（M8）
+
+- YAML 支持顶层 `include`（相对路径，仅合并 `components/setup/preflight/include`，检测循环）与 `components`/`use` 参数化组件（`params` 列表或 `{名: 默认值|null}`，`null` 为必填；组件内用 `{{ args.名 }}`；同文件/跨文件重名、未定义组件、循环引用、缺参/多参在加载期报 `VALIDATION`）。
+- YAML 顶层 `preflight:` 声明 `env` / `files` / `tcp`（`host:port` 或 `{host,port,timeout}`）/ `http`（URL 或 `{url, expect_status, contains, timeout}`，相对 URL 拼 `demo.base_url`，缺省接受 2xx/3xx，指定状态码时 4xx/5xx 也按预期判定）。
+- 先跑检查：CLI `autodemo preflight demo.yaml --json`（退出码 0 全通过 / 1 有失败 / 2 校验错误）。`record`/`build` 也会自动执行，未通过时不录屏，错误码为 `ENVIRONMENT`（非 `SELECTOR`），报告含 `preflight` 检查明细；此时按失败项启动服务、导出环境变量或准备文件后重跑，不要改选择器。
+
 ## 报告与证据速查
 
 - 统一报告字段：`status`、`demo`、`platform`、`output`、`srt`、`burned`、`media`、
   `shots`、`findings`、`evidence`、`error{code,message,type}`。
-- 错误类别：`VALIDATION`、`TOOL`、`TIMEOUT`、`NAVIGATION`、`SELECTOR`、`DESKTOP`、`UNKNOWN`。
+- 错误类别：`VALIDATION`、`TOOL`、`TIMEOUT`、`NAVIGATION`、`SELECTOR`、`ENVIRONMENT`、`DESKTOP`、`UNKNOWN`。
 - finding 结构：`{severity, code, shot_id, step_index, message, evidence[], retryable, suggested_action}`。
 - 证据目录：`<work>/evidence/<镜头>/`（`error.png`、`dom.html`、`console.log`、`network.json`、
   `windows.txt`、`ffmpeg.log`、`<shot>.blank.png`）；失败时另有 `failure-context.json/md`。
