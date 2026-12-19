@@ -3,10 +3,11 @@
 ## v0.1.0 - 2026-12-19
 
 - 发布日期：2026-12-19
-- 提交数量：16
+- 提交数量：19
 
 ## 新增
 
+- **release**: M11 version release and docs archive (33f951e)
 - **ci**: M10 automated tests and CI/CD integration (52c7257)
 - **deliver**: M9 final artifact packaging and distribution (05b096c)
 - **dsl**: M8 include/components reuse and preflight environment checks (7644fbf)
@@ -22,6 +23,8 @@
 
 ## 修复
 
+- **ci**: handle cross-platform evidence and preflight paths (15acb33)
+- **ci**: pin mcp<2 and handle Windows CI environment (a5a6eb8)
 - **desktop**: 修复 ddagrab 兼容性与录屏裁剪、输入丢空格 (a6b4fec)
 
 ## 其他
