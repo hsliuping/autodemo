@@ -1371,5 +1371,173 @@ class CacheAndRetryTests(unittest.TestCase):
             self.assertEqual(on_disk["shots"][0]["status"], "failed")
 
 
+class McpServerTests(unittest.TestCase):
+    def _write_demo(self, root: Path) -> Path:
+        path = root / "demo.yaml"
+        path.write_text(
+            "demo:\n  name: mcp-demo\n  base_url: http://example.test\n"
+            "shots:\n  - id: one\n    narration: 一。\n    steps:\n      - wait: 0\n"
+            "  - id: two\n    narration: 二。\n    steps:\n      - wait: 0\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_tools_registered(self) -> None:
+        import asyncio
+
+        from autodemo import mcp_server
+
+        tools = asyncio.run(mcp_server.mcp.list_tools())
+        names = {tool.name for tool in tools}
+        self.assertEqual(
+            names,
+            {
+                "validate_demo",
+                "list_shots",
+                "run_shot",
+                "run_build",
+                "get_run_report",
+                "get_failure_evidence",
+                "diagnose_quality_findings",
+                "rerun_failed_shots",
+            },
+        )
+
+    def test_validate_demo_and_list_shots(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = self._write_demo(root)
+            result = mcp_server.validate_demo(str(demo))
+            self.assertTrue(result["valid"])
+            self.assertEqual(result["shot_ids"], ["one", "two"])
+            self.assertEqual(result["quality"]["min_text_length"], 20)
+
+            listing = mcp_server.list_shots(str(demo))
+            self.assertEqual([item["id"] for item in listing["shots"]], ["one", "two"])
+            self.assertEqual(listing["shots"][0]["actions"], ["wait"])
+
+            bad = root / "bad.yaml"
+            bad.write_text("demo:\n  name: bad\nshots: []\n", encoding="utf-8")
+            invalid = mcp_server.validate_demo(str(bad))
+            self.assertFalse(invalid["valid"])
+            self.assertEqual(invalid["error"]["code"], "VALIDATION")
+
+    def test_report_evidence_and_diagnosis(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            self.assertFalse(mcp_server.get_run_report(work=str(work))["found"])
+
+            evidence = work / "evidence" / "one"
+            evidence.mkdir(parents=True)
+            (evidence / "error.png").write_bytes(b"\x89PNG")
+            (evidence / "console.log").write_text("boom", encoding="utf-8")
+            (work / "report.json").write_text(
+                json.dumps(
+                    {
+                        "status": "failed",
+                        "evidence": str(work / "evidence"),
+                        "shots": [{"id": "one", "status": "failed", "error": "x"}],
+                        "failed_shots": [{"id": "one", "status": "failed", "error": "x"}],
+                        "error": {"code": "SELECTOR", "message": "boom", "type": "TimeoutError"},
+                        "findings": [
+                            {
+                                "severity": "error",
+                                "code": "BLANK_PAGE",
+                                "shot_id": "one",
+                                "step_index": None,
+                                "message": "空白",
+                                "evidence": [str(evidence / "missing.png")],
+                                "retryable": True,
+                                "suggested_action": "",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = mcp_server.get_run_report(work=str(work))
+            self.assertTrue(report["found"])
+            self.assertEqual(report["report"]["error"]["code"], "SELECTOR")
+
+            ev = mcp_server.get_failure_evidence(work=str(work), shot_id="one")
+            kinds = {item["name"]: item["kind"] for item in ev["evidence_files"]}
+            self.assertEqual(kinds, {"error.png": "screenshot", "console.log": "log"})
+            self.assertEqual(ev["error"]["code"], "SELECTOR")
+            self.assertEqual(len(ev["findings"]), 1)
+
+            diagnosis = mcp_server.diagnose_quality_findings(work=str(work))
+            self.assertTrue(diagnosis["has_errors"])
+            self.assertEqual(diagnosis["total"], 1)
+            self.assertIn("BLANK_PAGE", diagnosis["by_code"])
+            item = diagnosis["by_code"]["BLANK_PAGE"][0]
+            self.assertTrue(item["suggested_action"])
+            self.assertEqual(item["evidence_missing"], [str(evidence / "missing.png")])
+
+    def test_run_build_and_rerun_failed_shots(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = self._write_demo(root)
+            work = root / "work"
+            captured: dict = {}
+
+            def fake_run_cli(argv: list[str]) -> dict:
+                captured["argv"] = argv
+                return {"status": "ok", "exit_code": 0}
+
+            with mock.patch("autodemo.mcp_server._run_cli", side_effect=fake_run_cli):
+                result = mcp_server.run_build(
+                    str(demo), work=str(work), burn=True, only=["two"]
+                )
+                self.assertEqual(result["exit_code"], 0)
+                argv = captured["argv"]
+                self.assertEqual(argv[0], "build")
+                self.assertIn("--burn", argv)
+                self.assertIn("two", argv)
+                self.assertIn("--report", argv)
+
+                work.mkdir(exist_ok=True)
+                report_path = work / "report.json"
+                report_path.write_text(
+                    json.dumps({"shots": [{"id": "one", "status": "failed"}, {"id": "two", "status": "ok"}]}),
+                    encoding="utf-8",
+                )
+                rerun = mcp_server.rerun_failed_shots(str(demo), work=str(work))
+                self.assertEqual(rerun["failed_shot_ids"], ["one"])
+                self.assertIn("--retry-failed", captured["argv"])
+
+                report_path.write_text(json.dumps({"shots": [{"id": "one", "status": "ok"}]}), encoding="utf-8")
+                noop = mcp_server.rerun_failed_shots(str(demo), work=str(work))
+                self.assertEqual(noop["failed_shot_ids"], [])
+                self.assertIn("无需重跑", noop["message"])
+
+    def test_run_shot_falls_back_to_record_and_voice(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = self._write_demo(root)
+            calls: list[list[str]] = []
+
+            def fake_run_cli(argv: list[str]) -> dict:
+                calls.append(argv)
+                return {"status": "ok", "exit_code": 0, "findings": []}
+
+            with mock.patch("autodemo.mcp_server._run_cli", side_effect=fake_run_cli):
+                result = mcp_server.run_shot(str(demo), "one", work=str(root / "work"))
+                self.assertEqual(result["mode"], "record+voice")
+                self.assertFalse(result["composed"])
+                self.assertEqual([argv[0] for argv in calls], ["record", "voice"])
+                self.assertIn("--only", calls[0])
+                with self.assertRaises(ValueError):
+                    mcp_server.run_shot(str(demo), "missing", work=str(root / "work"))
+
+
 if __name__ == "__main__":
     unittest.main()

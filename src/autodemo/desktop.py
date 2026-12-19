@@ -933,6 +933,8 @@ def record_desktop_shots(
             except Exception:
                 session.capture_failure(out, stem, evidence_root=evidence_root)
                 raise
+            if not dest.exists():
+                raise RuntimeError(f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}")
             write_meta(dest, key)
             for suffix in (".error.png", ".error.txt"):
                 (out / f"{stem}{suffix}").unlink(missing_ok=True)

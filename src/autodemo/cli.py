@@ -354,6 +354,10 @@ def _failed_shot_ids(report_path: Path, demo: Demo) -> list[str] | None:
             entry.get("status") in {"failed", "error"} or entry.get("error")
         ):
             failed.append(shot_id)
+    for entry in previous.get("failed_shots") or []:
+        shot_id = entry.get("id") if isinstance(entry, dict) else None
+        if shot_id in known:
+            failed.append(shot_id)
     if not failed:
         error = previous.get("error") or {}
         message = str(error.get("message", "")) if isinstance(error, dict) else ""
@@ -361,6 +365,18 @@ def _failed_shot_ids(report_path: Path, demo: Demo) -> list[str] | None:
         if match and match.group(1) in known:
             failed.append(match.group(1))
     return list(dict.fromkeys(failed)) or None
+
+
+def _shot_id_from_exception(exc: BaseException, demo: Demo | None) -> str | None:
+    """Best-effort shot id for a failed build, from structured attrs or message."""
+    known = {shot.id for shot in demo.shots} if demo is not None else None
+    candidate = getattr(exc, "shot_id", None)
+    if isinstance(candidate, str) and (known is None or candidate in known):
+        return candidate
+    match = re.search(r"镜头\s+([A-Za-z0-9_-]+)", str(exc))
+    if match and (known is None or match.group(1) in known):
+        return match.group(1)
+    return None
 
 
 def _build(args) -> dict:
@@ -474,10 +490,10 @@ def _build(args) -> dict:
         error_code = classify_error(exc) if isinstance(exc, BaseException) else "UNKNOWN"
         failed_shots: list[dict] = []
         message = str(exc)
-        match = re.search(r"镜头\s+([A-Za-z0-9_-]+)", message)
-        if match:
+        failed_id = _shot_id_from_exception(exc, demo)
+        if failed_id:
             failed_shots.append(
-                {"id": match.group(1), "status": "failed", "error": message}
+                {"id": failed_id, "status": "failed", "error": message}
             )
         report = {
             "status": "failed",
@@ -487,6 +503,7 @@ def _build(args) -> dict:
             "report": str(report_path.resolve()),
             "evidence": str(evidence_dir.resolve()),
             "shots": failed_shots,
+            "failed_shots": failed_shots,
             "findings": [],
             "error": {
                 "code": error_code,

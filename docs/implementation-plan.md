@@ -41,7 +41,11 @@
 - 素材旁写 `.meta.json`（YAML 哈希 + 旁白 + context 哈希 + platform + 浏览器/ffmpeg 版本），不匹配才重录。
 - `build --retry-failed`：读上次 report，只重跑 `failed` 镜头。
 
-## M4（P1）：MCP Server / Agent Skill
+## M4（P1）：MCP Server / Agent Skill ✅ 已完成（2026-12-19）
+
+- 新增 `src/autodemo/mcp_server.py`（FastMCP stdio）：8 个工具 `validate_demo`、`list_shots`、`run_shot`、`run_build`、`get_run_report`、`get_failure_evidence`、`diagnose_quality_findings`、`rerun_failed_shots`，全部复用 CLI 的 `--json` 报告。
+- 新增 Agent Skill `skills/autodemo/SKILL.md`（固定闭环：校验 → 单镜 → 读证据 → 改 YAML → 重跑 → 审片）。
+- `pyproject.toml` 增加可选依赖 `mcp` 与入口 `autodemo-mcp`；`build` 失败报告现在包含失败镜头条目（`shots[]` / `failed_shots`）。
 
 - 新增 `mcp_server.py`（stdio），工具：`validate_demo`、`list_shots`、`run_shot`、`run_build`、`get_run_report`、`get_failure_evidence`、`diagnose_quality_findings`、`rerun_failed_shots`，全部基于 M1/M2 的 JSON。
 - 配套 `SKILL.md`：固化“校验 → 单镜执行 → 读证据 → Agent 提补丁 → 重跑 → 审片”流程；MCP 只读 + 受控执行，不开放生产写操作。

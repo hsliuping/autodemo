@@ -1,0 +1,81 @@
+---
+name: autodemo
+description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频：校验 demo.yaml → 单镜执行 → 读证据/诊断 findings → 修改 YAML → 重跑失败镜头 → 审片验收。适用于需要录制网页或 Windows 桌面演示视频、排查空白页/黑帧/静音等录制质量问题的场景。
+---
+
+# autodemo：演示视频构建与质检（Agent Skill）
+
+本 Skill 描述如何通过 MCP Server（`autodemo-mcp`）或 CLI（`autodemo --json`）驱动 autodemo，
+把「写 YAML → 录制/配音/合成 → 读证据 → 提补丁 → 重跑 → 审片」固化为可重复的闭环。
+
+## 何时使用
+
+- 用户要求根据 `demo.yaml` 生成演示视频（Web / Windows 桌面）。
+- 录制或构建失败，需要定位是选择器、超时、导航还是桌面窗口问题。
+- 需要排查成片质量问题：空白页（`BLANK_PAGE`）、黑帧（`BLACK_FRAME`）、静音（`SILENCE`）。
+- 需要增量重跑：只重录失败镜头、复用其余素材（缓存键 + `--retry-failed`）。
+
+## 接入方式
+
+- MCP（推荐）：`autodemo-mcp`（stdio）。客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "autodemo": {
+      "command": "autodemo-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+- CLI 兜底：任何子命令都支持 `--json`，输出统一报告结构；
+  退出码 `0` 成功、`1` 执行失败、`2` 校验错误（YAML / 参数问题）。
+
+## 固定流程
+
+1. **校验**：`validate_demo`（CLI：`autodemo check` 只查依赖）。
+   拿到 `shot_ids` 与 `quality` 阈值；失败直接按 `error.message` 修 YAML，不要先录制。
+2. **看清单**：`list_shots` 确认每个镜头的旁白与动作清单。
+3. **单镜试跑**：`run_shot(shot_id=...)`。
+   素材不全时只录制 + 配音；其余镜头素材齐全时直接合成并质检。
+4. **读结果**：
+   - 执行失败 → `get_run_report` 看 `error{code,message}` 与 `shots[].status`，
+     再 `get_failure_evidence` 拿截图、DOM、`console.log`、`network.json`、`windows.txt`、`ffmpeg.log`。
+   - 质量告警 → `diagnose_quality_findings` 按 `code` 分组，查看 `suggested_action` 与证据路径。
+5. **改 YAML（由 Agent 完成）**：服务本身不写 YAML。
+   - 选择器类：按证据修正 `click/fill/wait_for` 的目标或补 `wait_for`。
+   - 合法空状态被误报 `BLANK_PAGE`：在 `demo.quality.allow_blank_selectors` 声明承载内容的选择器。
+   - 阈值过严/过松：调整 `demo.quality`（`min_text_length`、`black_frame_ratio`、`silence_ratio` 等）。
+6. **重跑**：
+   - 只重跑失败镜头：`rerun_failed_shots`（CLI：`autodemo build demo.yaml --retry-failed`）。
+   - 全量构建：`run_build`（CLI：`autodemo build demo.yaml --work build_demo --burn`）。
+   - 只重建指定镜头：`run_build(only=["shot_id"])`（CLI：`--only shot_id`）。
+7. **审片**：读最终报告 `report.json` 的 `output`、`srt`、`burned`、`media`、`findings`；
+   `findings` 清空或仅剩预期项，且 `media.duration`、音视频流存在，才算验收通过。
+
+## 工具与 CLI 对照
+
+| MCP 工具 | CLI 等价 | 作用 |
+| --- | --- | --- |
+| `validate_demo` | 无（`autodemo check` 仅查依赖） | 校验 YAML、返回镜头与 quality 阈值 |
+| `list_shots` | 无 | 列出镜头 id、旁白、动作 |
+| `run_shot` | `record --only` + `voice --only` / `build --only` | 单镜执行与质检 |
+| `run_build` | `autodemo build ... --json` | 全流程构建并写报告 |
+| `get_run_report` | 读取 `<work>/report.json` | 返回上次报告与 failure-context 路径 |
+| `get_failure_evidence` | 读取 `<work>/evidence/` | 证据清单、文本预览、findings |
+| `diagnose_quality_findings` | 读取报告 `findings` | 按类别分组并补全建议动作 |
+| `rerun_failed_shots` | `autodemo build ... --retry-failed` | 只重跑上次失败镜头 |
+
+## 报告与证据速查
+
+- 统一报告字段：`status`、`demo`、`platform`、`output`、`srt`、`burned`、`media`、
+  `shots`、`findings`、`evidence`、`error{code,message,type}`。
+- 错误类别：`VALIDATION`、`TOOL`、`TIMEOUT`、`NAVIGATION`、`SELECTOR`、`DESKTOP`、`UNKNOWN`。
+- finding 结构：`{severity, code, shot_id, step_index, message, evidence[], retryable, suggested_action}`。
+- 证据目录：`<work>/evidence/<镜头>/`（`error.png`、`dom.html`、`console.log`、`network.json`、
+  `windows.txt`、`ffmpeg.log`、`<shot>.blank.png`）；失败时另有 `failure-context.json/md`。
+- 依赖缺失（`TOOL`）时：安装 ffmpeg / `playwright install chromium`，或设置
+  `AUTODEMO_FFMPEG_BIN` / `AUTODEMO_FFPROBE_BIN`；桌面采集需 `pip install -e ".[desktop]"`。
+- 不开放生产写操作：服务不会修改 YAML、不会操作与演示无关的外部系统；桌面录制前确认目标窗口由演示脚本自行启动。

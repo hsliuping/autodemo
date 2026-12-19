@@ -175,6 +175,14 @@ def _set_cursor_hidden(page: Page, hidden: bool) -> None:
         pass
 
 
+class ShotRecordError(RuntimeError):
+    """Recording finished but the shot artifact is missing."""
+
+    def __init__(self, shot_id: str, message: str) -> None:
+        super().__init__(message)
+        self.shot_id = shot_id
+
+
 @dataclass
 class RecordedShot:
     index: int
@@ -446,6 +454,10 @@ def record_shots(
                     if dest.exists():
                         dest.unlink()
                     shutil.move(raw, dest)
+                    if not dest.exists():
+                        raise ShotRecordError(
+                            shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"
+                        )
                     write_meta(dest, key)
                 except Exception:
                     _capture_failure(
