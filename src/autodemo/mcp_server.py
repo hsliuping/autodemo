@@ -555,6 +555,41 @@ def run_ci_tool(
     return _run_cli(argv)
 
 
+@mcp.tool(name="prepare_release")
+def prepare_release_tool(
+    version: str | None = None,
+    out_dir: str | None = None,
+    root: str | None = None,
+    docs: list[str] | None = None,
+    since: str | None = None,
+    changelog: str | None = None,
+    notes: str | None = None,
+    update_version: bool = False,
+    write_changelog: bool = True,
+) -> dict:
+    """生成发布说明与文档归档；可选同步项目版本号。"""
+    argv = ["release"]
+    if version:
+        argv += ["--version", version]
+    if out_dir:
+        argv += ["--out-dir", out_dir]
+    if root:
+        argv += ["--root", root]
+    if docs:
+        argv += ["--docs", *docs]
+    if since:
+        argv += ["--since", since]
+    if changelog:
+        argv += ["--changelog", changelog]
+    if notes:
+        argv += ["--notes", notes]
+    if update_version:
+        argv.append("--update-version")
+    if not write_changelog:
+        argv.append("--no-write-changelog")
+    return _run_cli(argv)
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodemo-mcp", description="autodemo MCP Server（stdio）")
     parser.add_argument(

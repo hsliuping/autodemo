@@ -136,6 +136,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo build-all <demo.yaml...>` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
 | `autodemo package <demo.yaml>` | 将构建报告、成片、字幕与多格式产物打成自包含交付包（目录 + zip + manifest + 校验和） |
 | `autodemo distribute <pkg.zip...> --to <dir>` | 将已有交付 zip 复制到分发目录，更新 `distribution.json` 与 `distribution.html` |
+| `autodemo release [--version vX.Y.Z]` | 生成发布说明与文档归档；可选同步项目版本号，默认写入 `CHANGELOG.md` |
 | `autodemo ci <demo.yaml...>` | 产品侧 CI：批量构建、打包、生成 CI 报告/摘要/失败证据包并可选分发 |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
 
@@ -154,7 +155,11 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `--out-dir <dir>` | `build-all/package/ci` | 批量成片输出目录；package/ci 交付包输出目录，默认 `dist` |
 | `--continue-on-error` | `build-all` | 某个 demo 失败后继续处理其余 demo（默认遇错即停） |
 | `--report <path>` | `build/export/build-all/package/ci` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json`，`ci` 默认 `<work-root>/ci-report.json` |
-| `--version <版本>` | `package/ci` | 交付包版本号；`package` 默认 `1.0.0`，`ci` 默认 `0.1.0-ci` |
+| `--version <版本>` | `package/ci/release` | 交付包版本号；`package`/`release` 默认项目版本，`ci` 默认 `0.1.0-ci` |
+| `--docs <路径/glob...>` | `release` | 待归档文档相对路径或 glob；默认 README/LICENSE/docs/skills 等 |
+| `--since <引用>` | `release` | git 起始引用（如 `v0.9.0`），用于生成发布说明 |
+| `--update-version` | `release` | 同步更新 `__init__.py` 与 `pyproject.toml` 中的版本号 |
+| `--no-write-changelog` | `release` | 只归档文档，不修改 `CHANGELOG.md` |
 | `--dist-dir <dir>` | `package/ci` | 打包后同时发布到该分发目录并更新 `distribution.json` |
 | `--base-url <URL>` | `package/distribute/ci` | 分发目录对外基础 URL，用于生成下载链接 |
 | `--fail-on-findings` | `ci` | 任一质检 warning/error 即把 CI 标记为失败 |
@@ -313,6 +318,19 @@ autodemo ci demo/a.yaml demo/b.yaml \
 - 成功 demo 自动调用 `package` 生成 `<out-dir>/packages/<name>-<version>.zip`；失败 demo 收集其 `report.json`、`failure-context.json` 与 `evidence/**`，打包为 `ci-evidence.zip`（附 sha256 与大小）。
 - 产物：`ci-report.json`（`kind=autodemo-ci`，含每 demo 状态、交付包、findings、待审片项与失败清单）、`ci-summary.md`（中文可读摘要）、`ci-evidence.zip`、`distribution.json`/`distribution.html`（带 `--dist-dir` 时）。
 - `--fail-on-findings` 把 warning/error 质检项视为 CI 失败；全部成功退出码 `0`，存在失败退出码 `1`，demo 缺失等校验错误退出码 `2`。MCP 等价工具为 `run_ci`。
+
+## 版本发布与文档归档（M11）
+
+```bash
+autodemo release v0.1.0 --out-dir dist --since v0.9.0 --json
+# 或先更新项目版本号再归档：
+autodemo release v0.2.0 --update-version --out-dir dist --json
+```
+
+- 依据 git conventional commits 生成 `RELEASE_NOTES.md`（破坏性变更/新增/修复/其他），并将版本条目幂等写入 `CHANGELOG.md`；`--update-version` 会同时校验并同步 `src/autodemo/__init__.py` 与 `pyproject.toml`。
+- 文档归档为 `<out-dir>/autodemo-v<版本>-docs/` 及同名 zip，内含 README/docs/SKILL、CHANGELOG、发布说明、VERSION、`release-manifest.json` 与 `checksums.sha256`；归档后自动逐文件校验 SHA-256。
+- 显式版本必须等于项目版本；不一致时仅允许 `--update-version` 同步。校验/版本错误退出码 `2`，归档文件缺失退出码 `1`。MCP 等价工具为 `prepare_release`。
+- GitHub Release 流程使用 `autodemo.cli release` 生成说明与文档归档后发布 wheel、docs zip 与 changelog；tag 与项目版本不一致会直接失败。
 
 ## Windows 桌面应用（platform: win32）
 

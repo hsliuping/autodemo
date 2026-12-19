@@ -1593,6 +1593,7 @@ class McpServerTests(unittest.TestCase):
                 "package_deliverables",
                 "distribute_deliverables",
                 "run_ci",
+                "prepare_release",
             },
         )
 

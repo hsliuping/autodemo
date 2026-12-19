@@ -78,6 +78,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 | `package_deliverables` | `autodemo package ...` | 将成片/字幕/报告/多格式产物打成自包含交付包（目录+zip+manifest+校验和+离线页） |
 | `distribute_deliverables` | `autodemo distribute ... --to` | 将交付包 zip 复制到分发目录并更新 `distribution.json`/`distribution.html` |
 | `run_ci` | `autodemo ci ... --json` | 产品侧 CI：批量构建、打包、产出 CI 报告/摘要/失败证据包并可选分发 |
+| `prepare_release` | `autodemo release --version ... --json` | 生成发布说明与文档归档；可选同步项目版本号 |
 
 ## 多格式产物与批量交付
 
@@ -124,6 +125,13 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - 产品侧 CI：CLI `autodemo ci <demo.yaml...> [--context c.json] [--work-root ci_work] [--out-dir dist] [--version 0.1.0-ci] [--no-burn] [--no-artifacts] [--fail-on-findings] [--dist-dir serve] [--base-url URL] --json`（MCP `run_ci`）。
 - 成功 demo 自动 `package` 到 `<out-dir>/packages/<name>-<version>.zip`；失败 demo 的 `report.json`/`failure-context.json`/`evidence/**` 汇总进 `ci-evidence.zip`；输出 `ci-report.json`（`kind=autodemo-ci`，含每 demo 状态、交付包、findings、`pending_review`、`failure_checklist`）与 `ci-summary.md`，带 `--dist-dir` 时更新 `distribution.json`/`distribution.html`。
 - 退出码：全部成功 `0`；存在构建/打包失败或 `--fail-on-findings` 命中质检项 `1`；demo 未找到/配置非法等校验错误 `2`。
+
+## 版本发布与文档归档（M11）
+
+- CLI：`autodemo release [--version vX.Y.Z] [--root dir] [--out-dir dist] [--docs pattern...] [--since ref] [--changelog CHANGELOG.md] [--notes dist/RELEASE_NOTES.md] [--update-version] [--no-write-changelog] --json`（MCP `prepare_release`）。
+- 生成 `RELEASE_NOTES.md`（按 conventional commit 分类破坏性变更/新增/修复/其他），幂等更新 `CHANGELOG.md`；`--update-version` 同步 `__init__.py` 与 `pyproject.toml`，显式版本与项目版本不一致时必须使用。
+- 文档归档输出 `<out-dir>/autodemo-v<版本>-docs/` 与 `<out-dir>/autodemo-v<版本>-docs.zip`，含 `release-manifest.json`、`checksums.sha256`、VERSION、CHANGELOG 与发布说明，并自动完成逐文件 SHA-256 校验。
+- 退出码：成功 `0`；归档文件缺失等执行错误 `1`；版本/文档/归档校验错误 `2`。
 
 ## 报告与证据速查
 

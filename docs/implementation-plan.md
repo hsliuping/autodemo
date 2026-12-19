@@ -157,6 +157,23 @@
 
 **测试**：新增 `tests/test_ci.py`（7 项）：CI 工作流矩阵/步骤/报告上传、Release 工作流 tag/wheel/GitHub Release 权限与条件、仓库自测脚本报告生成与失败判定、产品 CI 打包成功 demo 与失败证据收集（交付包/分发/落地面转义/摘要/证据 sha256）、`--fail-on-findings` 将 warning 升级为失败、CLI 校验错误与参数传递、MCP `run_ci` 参数拼接、Markdown/HTML 摘要转义。仓库自测 `scripts/ci.py` 实跑通过：全量 102 个 Python 测试（1 项按环境跳过）与 20 个 Node 测试通过，冒烟校验通过。
 
+## M11（P2）：版本发布与文档归档 ✅ 已完成（2026-12-19）
+
+**依据**：requirements NFR 要求将版本发布、CHANGELOG 与文档归档纳入流水线；M10 已提供 CI/release 工作流，M11 补足产品侧发布说明、版本同步与可校验文档归档能力。
+
+**改动**
+
+- 新增 `src/autodemo/release.py`：
+  - 版本工具：`normalize_version`（vX.Y.Z / X.Y.Z，可带预发布后缀）、`bump_version`、`read_project_version`（校验 `__init__.py` 与 `pyproject.toml` 一致）、`write_project_version`。
+  - git 集成：`collect_commits` 解析 conventional commit 的 type/scope/breaking，分类生成 `render_release_notes`（破坏性变更/新增/修复/其他）。
+  - 文档归档：`build_release` 将 README/docs/SKILL 等文档复制到 `<out-dir>/autodemo-v<版本>-docs/`，写入 VERSION、CHANGELOG、RELEASE_NOTES、`release-manifest.json` 与 `checksums.sha256`，并生成同名 zip；幂等更新 CHANGELOG，显式版本与项目版本不一致时要求 `--update-version`。
+  - 完整性校验：`verify_release_archive` 支持目录或 zip，校验 kind/version/tag、VERSION 与 manifest、逐文件 SHA-256 及未登记文件。
+- `cli.py`：新增 `release [--version ...] [--root ...] [--out-dir ...] [--docs ...] [--since ...] [--changelog ...] [--notes ...] [--update-version] [--no-write-changelog]`；`mcp_server.py` 新增 `prepare_release` 工具。
+- `.github/workflows/release.yml`：tag/workflow_dispatch 触发后先运行仓库自测，再调用 `autodemo.cli release` 生成发布说明与文档归档（`--no-write-changelog`），构建 wheel，上传并发布 wheel、docs zip、RELEASE_NOTES 与 CI 报告。
+- `README.md` / `skills/autodemo/SKILL.md`：补充 `release` 命令、`prepare_release` 工具、参数字典与 M11 用法。
+
+**测试**：新增 `tests/test_release.py`（8 项）：版本规范化/递增/同步与不一致校验、git conventional commit 解析及发布说明分类、CHANGELOG 幂等写入、文档归档文件与 manifest/checksums/zip 前缀及自动校验、版本不一致与 `--update-version`、归档篡改/缺失/未登记文件检测、CLI 校验与参数接线、MCP `prepare_release` 参数接线。更新 `tests/test_ci.py` 校验 Release 工作流的 release 命令、docs zip/发布说明资产与 `body_path`。新增测试后全量 Python 测试与 Node 测试均通过。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。

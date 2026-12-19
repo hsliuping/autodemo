@@ -67,10 +67,20 @@ class RepoCiTests(unittest.TestCase):
         commands = [step.get("run", "") for step in steps]
         self.assertTrue(any("scripts/ci.py" in command for command in commands))
         self.assertTrue(any("pip wheel" in command for command in commands))
+        self.assertTrue(
+            any("autodemo.cli release" in command and "--no-write-changelog" in command for command in commands)
+        )
+        artifact_steps = [step for step in steps if "actions/upload-artifact" in step.get("uses", "")]
+        self.assertEqual(len(artifact_steps), 1)
+        self.assertIn("dist/autodemo-v*-docs.zip", artifact_steps[0]["with"]["path"])
+        self.assertIn("dist/RELEASE_NOTES.md", artifact_steps[0]["with"]["path"])
         release_steps = [step for step in steps if "softprops/action-gh-release" in step.get("uses", "")]
         self.assertEqual(len(release_steps), 1)
         self.assertIn("dist/*.whl", release_steps[0]["with"]["files"])
+        self.assertIn("dist/autodemo-v*-docs.zip", release_steps[0]["with"]["files"])
+        self.assertIn("dist/RELEASE_NOTES.md", release_steps[0]["with"]["files"])
         self.assertIn("ci-report.json", release_steps[0]["with"]["files"])
+        self.assertEqual(release_steps[0]["with"]["body_path"], "dist/RELEASE_NOTES.md")
         self.assertEqual(release_steps[0].get("if"), "github.event_name == 'push'")
         self.assertEqual(workflow["permissions"]["contents"], "write")
 

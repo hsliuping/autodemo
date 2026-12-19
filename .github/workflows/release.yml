@@ -2,47 +2,59 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（如 v0.1.0；留空则读取项目版本）"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   release:
-    name: Verify, build and publish
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22"
 
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-      - name: Install Python dependencies
-        run: pip install -e ".[mcp,artifacts]"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[mcp,artifacts]"
 
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
 
-      - name: Run repository CI gate
+      - name: Run repository CI
         run: python scripts/ci.py --report ci-report.json
+
+      - name: Prepare release notes and docs archive
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            python -m autodemo.cli release "${{ github.ref_name }}" --out-dir dist --no-write-changelog --json
+          elif [ -n "${{ github.event.inputs.version }}" ]; then
+            python -m autodemo.cli release "${{ github.event.inputs.version }}" --out-dir dist --no-write-changelog --json
+          else
+            python -m autodemo.cli release --out-dir dist --no-write-changelog --json
+          fi
 
       - name: Build Python wheel
         run: pip wheel . --no-deps -w dist
@@ -54,14 +66,17 @@ jobs:
           name: release-artifacts
           path: |
             dist/*.whl
+            dist/autodemo-v*-docs.zip
+            dist/RELEASE_NOTES.md
             ci-report.json
-          retention-days: 30
 
-      - name: Create GitHub release
+      - name: Publish GitHub Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/*.whl
+            dist/autodemo-v*-docs.zip
+            dist/RELEASE_NOTES.md
             ci-report.json
-          generate_release_notes: true

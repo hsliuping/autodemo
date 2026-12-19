@@ -17,6 +17,7 @@ from . import __version__
 from .artifacts import export_artifacts
 from .bundle import DEFAULT_VERSION, distribute_packages, package_demo, publish_package
 from .ci import DEFAULT_VERSION as CI_DEFAULT_VERSION, run_ci
+from .release import DEFAULT_CHANGELOG, build_release as _build_release
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
@@ -760,6 +761,26 @@ def _distribute(args) -> dict:
     return result
 
 
+def _release(args) -> dict:
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    result = _build_release(
+        args.version,
+        root=getattr(args, "root", "."),
+        out_dir=args.out_dir,
+        docs=getattr(args, "docs", None),
+        since=args.since,
+        changelog=args.changelog,
+        notes=args.notes,
+        update_version=args.update_version,
+        write_changelog=not args.no_write_changelog,
+    )
+    say(
+        f"[release] 状态={result['status']} 版本={result['tag']} "
+        f"报告={result['release_notes']} 归档={result['archive']}"
+    )
+    return result
+
+
 def _ci(args) -> dict:
     result = run_ci(
         list(args.demos),
@@ -1066,6 +1087,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", required=True, help="分发目录（可设为静态文件服务器目录）")
     p.add_argument("--base-url", default=None, help="分发目录对外基础 URL，用于生成下载链接")
     p.set_defaults(func=_distribute)
+
+    p = sub.add_parser(
+        "release",
+        parents=[common],
+        help="生成发布说明与文档归档；可选同步项目版本号，产物默认输出到 dist",
+    )
+    p.add_argument("--version", default=None, help="发布版本号（vX.Y.Z / X.Y.Z）；默认读取项目版本")
+    p.add_argument("--root", default=".", help="项目根目录，默认当前目录")
+    p.add_argument("--out-dir", default="dist", help="发布归档输出目录，默认 dist")
+    p.add_argument("--docs", nargs="*", default=None, help="待归档文档相对路径或 glob（默认 README/docs/skills 等）")
+    p.add_argument("--since", default=None, help="git 起始引用，如 v0.9.0")
+    p.add_argument("--changelog", default=DEFAULT_CHANGELOG, help=f"CHANGELOG 路径，默认 {DEFAULT_CHANGELOG}")
+    p.add_argument("--notes", default=None, help="发布说明输出路径，默认 <out-dir>/RELEASE_NOTES.md")
+    p.add_argument("--update-version", action="store_true", help="同步更新 __init__.py 与 pyproject.toml 版本号")
+    p.add_argument("--no-write-changelog", action="store_true", help="只归档，不修改 CHANGELOG.md")
+    p.set_defaults(func=_release)
 
     p = sub.add_parser(
         "ci",
