@@ -190,7 +190,7 @@ shots:         # 每个镜头：id + narration + steps
 
 ## Windows 桌面应用（platform: win32）
 
-设置 `demo.platform: win32` 后，`setup` 与 `shots.steps` 使用桌面动作集，录制改为 ffmpeg 物理屏幕捕获（ddagrab，回退 gdigrab），其余配音/字幕/合成环节完全不变。无需 `base_url`。
+设置 `demo.platform: win32` 后，`setup` 与 `shots.steps` 使用桌面动作集，录制改为 ffmpeg **整屏捕获**（优先 ddagrab，兼容 ffmpeg 6.0+，不可用时回退 gdigrab），捕获后按 `desktop.size` 等比缩放并居中加黑边（不裁剪），其余配音/字幕/合成环节完全不变。无需 `base_url`。
 
 ```yaml
 demo:
@@ -277,7 +277,8 @@ shots:
 - 当前字幕按字符数比例分配时间，尚未使用 edge-tts 词级时间边界。
 - 不内置数据生成、业务断言、页面选择器自愈或 AI Agent 规划循环。
 - 桌面平台依赖 Windows UIA：WPF/WinForms/Qt/大部分原生应用可直接定位；完全自绘或无 UIA 树的应用需改用 OCR 文字锚点或模板图片；OCR 需要 rapidocr/pytesseract，模板锚点需要人工截取素材图。
-- 桌面录屏捕获物理屏幕，录制期间不要移动窗口或遮挡目标应用；多显示器用 `desktop.monitor` 指定。
+- 桌面录屏捕获整屏物理像素（高 DPI 缩放的屏幕也是完整画面），录制期间不要遮挡目标应用或切换虚拟桌面；`desktop.size` 是输出画布尺寸，实际画面等比缩放适配（宽高比不同会加黑边）；多显示器用 `desktop.monitor` 指定，gdigrab 回退路径仅覆盖主屏。
+- 桌面 OCR 与模板锚点均基于整屏截图定位，无需按应用窗口位置调整 `desktop.size`。
 
 ## License
 

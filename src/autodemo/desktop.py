@@ -205,7 +205,8 @@ class UiaDriver:
             element.set_value(text)
 
     def type_text(self, text: str) -> None:
-        self._send_keys(text)
+        # pywinauto 默认不发送空格，必须显式开启 with_spaces。
+        self._send_keys(text, with_spaces=True)
 
     def send_hotkey(self, sequence: str) -> None:
         self._send_keys(sequence)
@@ -478,13 +479,23 @@ def click_screen(x: int, y: int) -> None:
     user32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
 
 
-def _capture_command(out: Path, size: str, fps: int, monitor: int) -> list[str]:
+def _fit_filter(size: str) -> str:
+    """整屏捕获 → 等比缩放适配画布 → 居中加黑边（不裁剪）。"""
     w, h = size.split("x")
+    return (
+        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
+
+
+def _capture_command(out: Path, size: str, fps: int, monitor: int) -> list[str]:
+    # 注意：ffmpeg 6.0 的 ddagrab 没有 output_size 选项（6.1+ 才有），
+    # 因此全屏捕获后在 CPU 侧用 scale/pad 适配 desktop.size。
     return [
         "-y", "-hide_banner",
         "-filter_complex",
-        f"ddagrab=output_idx={monitor}:output_size={w}x{h}:framerate={fps},"
-        "hwdownload,format=bgra,format=yuv420p",
+        f"ddagrab=output_idx={monitor}:framerate={fps},"
+        f"hwdownload,format=bgra,{_fit_filter(size)},format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-pix_fmt", "yuv420p",
         "-tune", "zerolatency",
@@ -493,10 +504,12 @@ def _capture_command(out: Path, size: str, fps: int, monitor: int) -> list[str]:
 
 
 def _gdigrab_command(out: Path, size: str, fps: int) -> list[str]:
+    # 回退路径同样整屏捕获（不使用 -video_size 裁剪），缩放适配后输出。
     return [
         "-y", "-hide_banner",
-        "-f", "gdigrab", "-framerate", str(fps), "-video_size", size,
+        "-f", "gdigrab", "-framerate", str(fps),
         "-i", "desktop",
+        "-vf", f"{_fit_filter(size)},format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-pix_fmt", "yuv420p",
         "-tune", "zerolatency",
@@ -783,7 +796,7 @@ class DesktopSession:
         cfg = self.demo.desktop
         log(f"[桌面] ffmpeg 启动（{cfg.size} @ {cfg.fps}fps）")
         dest.unlink(missing_ok=True)
-        proc = self._start_capture(dest, cfg)
+        proc = self._start_capture(dest, cfg, log)
         log_path = dest.with_suffix(".log")
         failed = False
         try:
@@ -801,7 +814,7 @@ class DesktopSession:
                 except FileNotFoundError:
                     pass
 
-    def _start_capture(self, dest: Path, cfg) -> subprocess.Popen:
+    def _start_capture(self, dest: Path, cfg, log: Callable[[str], None] = print) -> subprocess.Popen:
         from .av import resolve_tool
 
         ffmpeg = resolve_tool("ffmpeg")
@@ -820,7 +833,8 @@ class DesktopSession:
                 raise OSError("ddagrab 启动失败，回退 gdigrab")
             return proc
         except OSError:
-            # ddagrab 需要 ffmpeg 6+；旧版本回退到 gdigrab（主屏）。
+            # ddagrab 需要 ffmpeg 6+ 且桌面复制可用；旧版本回退 gdigrab（仅主屏）。
+            log("[桌面] ddagrab 不可用，回退 gdigrab 整屏捕获")
             return subprocess.Popen(
                 [ffmpeg] + _gdigrab_command(dest, cfg.size, cfg.fps),
                 stdin=subprocess.PIPE,

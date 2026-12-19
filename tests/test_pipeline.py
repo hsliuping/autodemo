@@ -841,5 +841,29 @@ class DesktopEngineTests(unittest.TestCase):
             self.assertEqual(artifacts[0].path.name, "01-one.mp4")
 
 
+class DesktopCaptureCommandTests(unittest.TestCase):
+    def test_ddagrab_command_is_ffmpeg60_compatible_and_fullscreen(self) -> None:
+        from autodemo.desktop import _capture_command
+
+        args = _capture_command(Path("out.mp4"), "1280x720", 24, 1)
+        graph = args[args.index("-filter_complex") + 1]
+        self.assertIn("ddagrab=output_idx=1:framerate=24", graph)
+        self.assertNotIn("output_size", graph)  # ffmpeg 6.0 的 ddagrab 无此选项
+        self.assertIn("scale=1280:720:force_original_aspect_ratio=decrease", graph)
+        self.assertIn("pad=1280:720:(ow-iw)/2:(oh-ih)/2", graph)
+        self.assertIn("-y", args)
+
+    def test_gdigrab_fallback_captures_full_screen_without_cropping(self) -> None:
+        from autodemo.desktop import _gdigrab_command
+
+        args = _gdigrab_command(Path("out.mp4"), "1280x720", 24)
+        self.assertNotIn("-video_size", args)
+        self.assertEqual(args[args.index("-i") + 1], "desktop")
+        vf = args[args.index("-vf") + 1]
+        self.assertIn("scale=1280:720:force_original_aspect_ratio=decrease", vf)
+        self.assertIn("pad=1280:720:(ow-iw)/2:(oh-ih)/2", vf)
+        self.assertIn("-y", args)
+
+
 if __name__ == "__main__":
     unittest.main()
