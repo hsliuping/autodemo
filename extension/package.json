@@ -2,7 +2,7 @@
   "name": "autodemo",
   "displayName": "autodemo Demo QC",
   "description": "autodemo 薄扩展：demo.yaml 校验/补全、镜头树、单镜运行/重试、findings 列表、证据预览与 Agent diff 审查。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "autodemo",
   "license": "MIT",
   "engines": {

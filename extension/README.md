@@ -33,7 +33,7 @@ node --test extension/test/*.test.js
 code --extensionDevelopmentPath=extension .
 
 # 或打包 vsix 后安装
-code --install-extension out/autodemo-0.1.0.vsix
+code --install-extension out/autodemo-0.2.0.vsix
 ```
 
 Trae 实机验证步骤：

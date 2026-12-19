@@ -22,6 +22,7 @@ RELEASE_KIND = "autodemo-release"
 DEFAULT_VERSION_FILE = "src/autodemo/__init__.py"
 DEFAULT_PYPROJECT = "pyproject.toml"
 DEFAULT_CHANGELOG = "CHANGELOG.md"
+DEFAULT_EXTENSION_PACKAGE = "extension/package.json"
 DEFAULT_DOC_PATTERNS = (
     "README.md",
     "LICENSE",
@@ -127,7 +128,7 @@ def read_project_version(root: str | Path = ".") -> str:
 
 
 def write_project_version(root: str | Path, version: str) -> list[str]:
-    """同步更新 __init__.py 与 pyproject.toml 中的版本号，返回实际修改的文件。"""
+    """同步更新 __init__.py、pyproject.toml 与扩展 manifest 中的版本号，返回实际修改的文件。"""
     root_path = Path(root).resolve()
     normalized = normalize_version(version)
     targets = [
@@ -139,6 +140,11 @@ def write_project_version(root: str | Path, version: str) -> list[str]:
         (
             root_path / DEFAULT_PYPROJECT,
             r'(?m)^(version\s*=\s*["\'])[^"\']+(["\'])',
+            rf"\g<1>{normalized}\g<2>",
+        ),
+        (
+            root_path / DEFAULT_EXTENSION_PACKAGE,
+            r'(?m)^(\s*"version"\s*:\s*")[^"]+(")',
             rf"\g<1>{normalized}\g<2>",
         ),
     ]

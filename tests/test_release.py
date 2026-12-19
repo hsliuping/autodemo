@@ -48,6 +48,13 @@ def _make_project(root: Path, version: str = "1.2.3") -> None:
         f'version = "{version}"\n',
         encoding="utf-8",
     )
+    (root / "extension").mkdir(parents=True, exist_ok=True)
+    (root / "extension" / "package.json").write_text(
+        '{\n  "name": "autodemo",\n'
+        f'  "version": "{version}",\n'
+        '  "main": "./src/extension.js"\n}\n',
+        encoding="utf-8",
+    )
     (root / "README.md").write_text("# autodemo\n", encoding="utf-8")
     (root / "LICENSE").write_text("MIT\n", encoding="utf-8")
     (root / "docs").mkdir(parents=True, exist_ok=True)
@@ -119,7 +126,14 @@ class ReleaseHelperTests(unittest.TestCase):
             _make_project(root, "1.2.3")
             self.assertEqual(read_project_version(root), "1.2.3")
             changed = write_project_version(root, "v2.0.0")
-            self.assertEqual(sorted(changed), ["pyproject.toml", "src/autodemo/__init__.py"])
+            self.assertEqual(
+                sorted(changed),
+                ["extension/package.json", "pyproject.toml", "src/autodemo/__init__.py"],
+            )
+            extension_manifest = json.loads(
+                (root / "extension" / "package.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(extension_manifest["version"], "2.0.0")
             self.assertEqual(read_project_version(root), "2.0.0")
             (root / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n', encoding="utf-8")
             with self.assertRaises(ValueError):
@@ -282,7 +296,7 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertTrue(result["version_updated"])
             self.assertEqual(
                 sorted(result["version_files"]),
-                ["pyproject.toml", "src/autodemo/__init__.py"],
+                ["extension/package.json", "pyproject.toml", "src/autodemo/__init__.py"],
             )
             self.assertEqual(read_project_version(root), "2.0.0")
             self.assertIn("无提交记录", Path(result["release_notes"]).read_text(encoding="utf-8"))
