@@ -126,6 +126,22 @@
 
 **测试**：新增 `ComponentAndPreflightTests`（7 项）：组件参数默认值/必填/嵌套 `use`/env 渲染、include 合并与循环/非法顶层键/重复组件报错、7 类组件校验错误、preflight 配置解析与 12 类非法输入、真实本地 HTTP/TCP/文件/环境变量检查（含 4xx 预期通过、失败明细、`PreflightError` 与 `ENVIRONMENT` 分类）、CLI `preflight` JSON 与退出码、`build` 环境未就绪时不录制且报告/失败上下文带 preflight 信息。全量 90 个 Python 测试与 20 个 Node 测试通过。
 
+## M9（P2）：最终产物打包与分发 ✅ 已完成（2026-12-19）
+
+**依据**：requirements NFR-07 交付物（视频、字幕、PPTX、封面、关键帧、文字稿、manifest JSON）需要以自包含、可校验、可分发的形式交付。
+
+**改动**
+
+- 新增 `src/autodemo/bundle.py`：
+  - `package_demo`：校验 `<work>/report.json` 存在且 `status=ok`，解析成片/硬字幕/字幕与多格式产物目录（`--artifacts` → 报告 `manifest` → `<成片目录>/<成片名>-artifacts` → `dist/<name>-artifacts`，缺失且未 `--no-artifacts` 时抛 `ValueError`）；生成暂存目录 `dist/<name>-<version>/`（`video/`、`subtitles/`、`report/report.json`、`artifacts/**`、`README.md`、`index.html`、`package-manifest.json`、`checksums.sha256`）与 `<name>-<version>.zip`（条目带 `<name>-<version>/` 前缀，DEFLATE）。`package-manifest.json`（`kind=autodemo-package`）含 `name/version/demo/entrypoints/files[{path,role,size,sha256,media_type}]/chapters/findings/totals`，章节 `keyframe/card` 改写为包内相对路径；`checksums.sha256` 逐行覆盖全部交付文件与 manifest；无 artifacts 时按镜头 `target_duration` 或 `lead+audio+tail` 派生章节。
+  - `read_package_manifest`：读取 zip 内 `package-manifest.json` 并校验 `name/version`。
+  - `publish_package` / `distribute_packages`：复制 zip 到分发目录并幂等更新 `distribution.json`（`kind=autodemo-distribution`，`packages[]` 按 name+version 去重排序、`latest{name: 最新发布条目}`、`base_url`）与 `distribution.html` 目录页（卡片、最新徽标、下载/在线地址）。
+- `cli.py`：新增 `package <demo.yaml>`（`--version/--out-dir/--work/--report/--artifacts/--no-artifacts/--video/--burned/--srt/--title/--subtitle/--dist-dir/--base-url/--context/--json`）与 `distribute <zip...> --to <dir> [--base-url] [--json]`；`--json` 输出纯 JSON，`ValueError` 退出码 2，文件缺失等退出码 1。
+- `mcp_server.py`：新增 `package_deliverables`、`distribute_deliverables` 工具（复用 CLI `--json` 链路）。
+- `README.md` / `skills/autodemo/SKILL.md`：补充命令表、参数、M9 交付包结构与分发目录用法。
+
+**测试**：新增 `PackageAndDistributionTests`（5 项）：CLI 打包产物布局/entrypoints/包内描述与校验和逐文件校验/HTML 转义、无 artifacts 模式章节派生与缺失产物校验错误（退出码 2）、失败报告/非法版本/缺报告或成片报错及退出码、分发目录 catalog 幂等/`latest`/`--dist-dir` 自动发布/损坏索引报错/缺 zip 退出码 1、MCP 工具注册与调用。全量 95 个 Python 测试与 20 个 Node 测试通过。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。

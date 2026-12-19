@@ -22,6 +22,7 @@ except ImportError as exc:  # pragma: no cover - environment without optional de
         "（或在 requirements 中加入 optional-dependencies.mcp）"
     ) from exc
 
+from .bundle import DEFAULT_VERSION, distribute_packages as _distribute_packages
 from .cli import _failed_shot_ids, main as cli_main
 from .reporting import SUGGESTED_ACTIONS
 from .schema import SUPPORTED_ACTIONS, load_demo
@@ -447,6 +448,65 @@ def run_build_all(
         argv.append("--continue-on-error")
     if report:
         argv += ["--report", report]
+    return _run_cli(argv)
+
+
+@mcp.tool(name="package_deliverables")
+def package_deliverables(
+    demo: str,
+    work: str | None = None,
+    report: str | None = None,
+    out_dir: str | None = None,
+    artifacts: str | None = None,
+    no_artifacts: bool = False,
+    video: str | None = None,
+    burned: str | None = None,
+    srt: str | None = None,
+    title: str | None = None,
+    subtitle: str | None = None,
+    version: str = DEFAULT_VERSION,
+    dist_dir: str | None = None,
+    base_url: str | None = None,
+) -> dict:
+    """打包最终交付物（zip + manifest + 校验和 + 离线演示页），可选同时分发。"""
+    argv = ["package", demo, "--version", version]
+    if work:
+        argv += ["--work", work]
+    if report:
+        argv += ["--report", report]
+    if out_dir:
+        argv += ["--out-dir", out_dir]
+    if artifacts:
+        argv += ["--artifacts", artifacts]
+    if no_artifacts:
+        argv.append("--no-artifacts")
+    if video:
+        argv += ["--video", video]
+    if burned:
+        argv += ["--burned", burned]
+    if srt:
+        argv += ["--srt", srt]
+    if title:
+        argv += ["--title", title]
+    if subtitle:
+        argv += ["--subtitle", subtitle]
+    if dist_dir:
+        argv += ["--dist-dir", dist_dir]
+    if base_url:
+        argv += ["--base-url", base_url]
+    return _run_cli(argv)
+
+
+@mcp.tool(name="distribute_deliverables")
+def distribute_deliverables(
+    packages: list[str],
+    to: str,
+    base_url: str | None = None,
+) -> dict:
+    """将已有交付包 zip 复制到分发目录，更新 distribution.json 与 distribution.html。"""
+    argv = ["distribute", *packages, "--to", to]
+    if base_url:
+        argv += ["--base-url", base_url]
     return _run_cli(argv)
 
 

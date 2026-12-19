@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from autodemo import compose
-from autodemo.cli import _srt
+from autodemo.cli import _srt, main as cli_main
 from autodemo.context import ContextError, render_value
 from autodemo.schema import ComposeConfig, Demo, Shot, SubtitleStyle, load_demo
 from autodemo.subtitles import build_srt, split_chunks
@@ -1590,6 +1590,8 @@ class McpServerTests(unittest.TestCase):
                 "rerun_failed_shots",
                 "export_artifacts",
                 "run_build_all",
+                "package_deliverables",
+                "distribute_deliverables",
             },
         )
 
@@ -3030,6 +3032,479 @@ class ComponentAndPreflightTests(unittest.TestCase):
                 any("preflight" in action for action in failure_context["suggested_actions"])
             )
             self.assertFalse(out.exists())
+
+
+class PackageAndDistributionTests(unittest.TestCase):
+    def _write(self, path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _write_bytes(self, path: Path, data: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def _make_fixture(self, root: Path, *, name: str = "sample", status: str = "ok") -> dict:
+        demo_yaml = self._write(
+            root / "demo.yaml",
+            f"demo:\n  name: {name}\n  platform: web\n  base_url: https://demo.example.test\n"
+            "shots:\n"
+            "  - id: intro\n    narration: 开场介绍产品价值。\n    steps:\n      - wait: 0.1\n"
+            "  - id: detail\n    narration: 展示核心功能：登录、搜索与导出。\n    steps:\n      - wait: 0.1\n",
+        )
+        work = root / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        video = self._write_bytes(root / "render" / f"{name}.mp4", b"fake-mp4")
+        burned = self._write_bytes(root / "render" / f"{name}-burned.mp4", b"fake-burned")
+        srt = self._write(root / "render" / f"{name}.srt", "1\n00:00:00,000 --> 00:00:03,000\n开场\n")
+        artifacts_dir = root / "render" / f"{name}-artifacts"
+        key_dir = artifacts_dir / "keyframes"
+        card_dir = artifacts_dir / "cards"
+        key1 = self._write_bytes(key_dir / "01-intro.png", b"key1")
+        key2 = self._write_bytes(key_dir / "02-detail.png", b"key2")
+        card1 = self._write_bytes(card_dir / "01-intro.png", b"card1")
+        card2 = self._write_bytes(card_dir / "02-detail.png", b"card2")
+        cover = self._write_bytes(artifacts_dir / "cover.png", b"png-cover")
+        pptx = self._write_bytes(artifacts_dir / f"{name}.pptx", b"pptx-bytes")
+        transcript = self._write(
+            artifacts_dir / "transcript.md", "开场介绍产品价值。\n展示核心功能：登录、搜索与导出。\n"
+        )
+        manifest_path = self._write(
+            artifacts_dir / "manifest.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "kind": "autodemo-artifacts",
+                    "demo": name,
+                    "title": "<Auto & Demo>",
+                    "subtitle": "自动演示交付示例 <b>v1</b>",
+                    "video": {"duration": 12.5, "fps": 25, "width": 1280, "height": 720},
+                    "chapters": [
+                        {
+                            "index": 1,
+                            "id": "intro",
+                            "title": "开场：产品价值",
+                            "narration": "开场介绍产品价值。",
+                            "start": 0,
+                            "end": 6,
+                            "duration": 6,
+                            "keyframe": str(key1),
+                            "card": str(card1),
+                        },
+                        {
+                            "index": 2,
+                            "id": "detail",
+                            "title": "核心功能",
+                            "narration": "展示核心功能：登录、搜索与导出。",
+                            "start": 6,
+                            "end": 12.5,
+                            "duration": 6.5,
+                            "keyframe": str(key2),
+                            "card": str(card2),
+                        },
+                    ],
+                    "artifacts": {
+                        "cover": str(cover),
+                        "pptx": str(pptx),
+                        "transcript": str(transcript),
+                        "keyframes_dir": str(key_dir),
+                        "cards_dir": str(card_dir),
+                        "keyframes": [str(key1), str(key2)],
+                        "cards": [str(card1), str(card2)],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+        report = self._write(
+            work / "report.json",
+            json.dumps(
+                {
+                    "status": status,
+                    "demo": name,
+                    "platform": "web",
+                    "base_url": "https://demo.example.test",
+                    "output": str(video),
+                    "srt": str(srt),
+                    "burned": str(burned),
+                    "media": {"duration": 12.5},
+                    "shots": [
+                        {"index": 1, "id": "intro", "shot_id": "intro", "target_duration": 6.0, "status": "recorded"},
+                        {"index": 2, "id": "detail", "shot_id": "detail", "target_duration": 6.5, "status": "recorded"},
+                    ],
+                    "findings": [
+                        {
+                            "code": "TIMEOUT",
+                            "severity": "info",
+                            "message": "等待时间偏长",
+                            "shot_id": "detail",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        return {
+            "demo": demo_yaml,
+            "work": work,
+            "report": report,
+            "video": video,
+            "burned": burned,
+            "srt": srt,
+            "artifacts": artifacts_dir,
+            "manifest": manifest_path,
+            "root": root,
+        }
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, dict | None, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli_main(argv)
+        payload = None
+        raw = out.getvalue().strip()
+        if raw:
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                payload = None
+        return code, payload, err.getvalue(), raw
+
+    def test_package_cli_produces_staged_dir_archive_manifest_and_checksums(self) -> None:
+        import hashlib
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = self._make_fixture(Path(tmp))
+            out_dir = fixture["root"] / "bundle-out"
+            code, payload, err, raw = self._run_cli(
+                [
+                    "package",
+                    str(fixture["demo"]),
+                    "--work",
+                    str(fixture["work"]),
+                    "--version",
+                    "1.2.3",
+                    "--out-dir",
+                    str(out_dir),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, raw + err)
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["demo"], "sample")
+            self.assertEqual(payload["version"], "1.2.3")
+            self.assertEqual(payload["platform"], "web")
+            self.assertEqual(payload["title"], "<Auto & Demo>")
+            self.assertEqual(payload["subtitle"], "自动演示交付示例 <b>v1</b>")
+
+            archive = Path(payload["archive"])
+            stage = Path(payload["package_dir"])
+            self.assertEqual(archive, out_dir / "sample-1.2.3.zip")
+            self.assertEqual(stage, out_dir / "sample-1.2.3")
+            self.assertEqual(payload["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(payload["size"], archive.stat().st_size)
+            self.assertEqual(payload["entrypoints"]["landing"], "index.html")
+            self.assertEqual(payload["entrypoints"]["video"], "video/sample.mp4")
+            self.assertEqual(payload["entrypoints"]["burned"], "video/sample-burned.mp4")
+            self.assertEqual(payload["entrypoints"]["srt"], "subtitles/sample.srt")
+            self.assertEqual(payload["entrypoints"]["report"], "report/report.json")
+            self.assertEqual(payload["entrypoints"]["cover"], "artifacts/cover.png")
+            self.assertEqual(payload["entrypoints"]["pptx"], "artifacts/sample.pptx")
+            self.assertEqual(payload["entrypoints"]["transcript"], "artifacts/transcript.md")
+            self.assertEqual(payload["entrypoints"]["artifacts_manifest"], "artifacts/manifest.json")
+
+            self.assertEqual(len(payload["chapters"]), 2)
+            self.assertEqual(payload["chapters"][0]["title"], "开场：产品价值")
+            self.assertEqual(payload["chapters"][0]["keyframe"], "artifacts/keyframes/01-intro.png")
+            self.assertEqual(payload["chapters"][0]["card"], "artifacts/cards/01-intro.png")
+            self.assertEqual(payload["chapters"][1]["card"], "artifacts/cards/02-detail.png")
+            self.assertEqual(payload["findings"][0]["code"], "TIMEOUT")
+
+            self.assertTrue((stage / "video" / "sample.mp4").is_file())
+            self.assertTrue((stage / "video" / "sample-burned.mp4").is_file())
+            self.assertTrue((stage / "subtitles" / "sample.srt").is_file())
+            self.assertTrue((stage / "report" / "report.json").is_file())
+            self.assertTrue((stage / "artifacts" / "cover.png").is_file())
+            self.assertTrue((stage / "artifacts" / "keyframes" / "01-intro.png").is_file())
+
+            landing = (stage / "index.html").read_text(encoding="utf-8")
+            self.assertIn("&lt;Auto &amp; Demo&gt;", landing)
+            self.assertNotIn("<Auto & Demo>", landing)
+            self.assertIn("开场：产品价值", landing)
+            self.assertIn("video/sample.mp4", landing)
+            self.assertIn("package-manifest.json", landing)
+            self.assertIn("TIMEOUT", landing)
+
+            readme = (stage / "README.md").read_text(encoding="utf-8")
+            self.assertIn("1.2.3", readme)
+            self.assertIn("开场：产品价值", readme)
+            self.assertIn("sha256sum -c checksums.sha256", readme)
+
+            prefix = "sample-1.2.3/"
+            with zipfile.ZipFile(archive) as zf:
+                names = zf.namelist()
+                self.assertEqual(len(names), len(payload["files"]) + 2)
+                self.assertTrue(all(name.startswith(prefix) for name in names))
+                self.assertIn(prefix + "package-manifest.json", names)
+                self.assertIn(prefix + "index.html", names)
+                manifest = json.loads(zf.read(prefix + "package-manifest.json"))
+                self.assertEqual(manifest["kind"], "autodemo-package")
+                self.assertEqual(manifest["schema_version"], 1)
+                self.assertEqual(manifest["version"], "1.2.3")
+                self.assertEqual(manifest["demo"]["title"], "<Auto & Demo>")
+                self.assertEqual(manifest["demo"]["findings_count"], 1)
+                self.assertEqual(manifest["totals"]["payload_files"], len(payload["files"]))
+                self.assertEqual(manifest["entrypoints"]["video"], "video/sample.mp4")
+                file_paths = [item["path"] for item in manifest["files"]]
+                self.assertEqual(file_paths, sorted(file_paths))
+                self.assertNotIn("package-manifest.json", file_paths)
+                roles = {item["role"] for item in manifest["files"]}
+                self.assertTrue(
+                    {"video", "burned_video", "subtitles", "report", "cover", "pptx", "transcript",
+                     "artifacts_manifest", "card", "keyframe", "landing", "readme"} <= roles
+                )
+                for item in manifest["files"]:
+                    self.assertEqual(len(item["sha256"]), 64)
+                    self.assertEqual(item["size"], len(zf.read(prefix + item["path"])))
+                    self.assertEqual(hashlib.sha256(zf.read(prefix + item["path"])).hexdigest(), item["sha256"])
+
+                checksum_lines = zf.read(prefix + "checksums.sha256").decode("utf-8").splitlines()
+                self.assertEqual(len(checksum_lines), len(payload["files"]) + 1)
+                seen = set()
+                for line in checksum_lines:
+                    digest, rel = line.split("  ", 1)
+                    seen.add(rel)
+                    self.assertEqual(hashlib.sha256(zf.read(prefix + rel)).hexdigest(), digest)
+                self.assertEqual(seen, set(file_paths) | {"package-manifest.json"})
+
+    def test_package_without_artifacts_and_missing_artifacts_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self._make_fixture(root)
+            out_dir = root / "out"
+            code, payload, err, raw = self._run_cli(
+                [
+                    "package",
+                    str(fixture["demo"]),
+                    "--work",
+                    str(fixture["work"]),
+                    "--out-dir",
+                    str(out_dir),
+                    "--no-artifacts",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, raw + err)
+            self.assertEqual(payload["version"], "1.0.0")
+            self.assertEqual(payload["entrypoints"]["pptx"], None)
+            self.assertEqual(payload["entrypoints"]["cover"], None)
+            self.assertEqual(payload["entrypoints"]["artifacts_manifest"], None)
+            self.assertEqual(payload["title"], "sample")
+            self.assertEqual(payload["subtitle"], "")
+            self.assertEqual(len(payload["chapters"]), 2)
+            self.assertEqual(payload["chapters"][0]["start"], 0.0)
+            self.assertEqual(payload["chapters"][0]["end"], 6.0)
+            self.assertEqual(payload["chapters"][0]["title"], "开场介绍产品价值。")
+            self.assertEqual(payload["chapters"][1]["start"], 6.0)
+            self.assertEqual(payload["chapters"][1]["end"], 12.5)
+            stage = Path(payload["package_dir"])
+            self.assertFalse((stage / "artifacts").exists())
+            self.assertTrue((stage / "video" / "sample.mp4").is_file())
+            self.assertIn("开场介绍产品价值。", (stage / "index.html").read_text(encoding="utf-8"))
+
+            import shutil
+
+            shutil.rmtree(fixture["artifacts"])
+            missing_code, missing_payload, missing_err, _ = self._run_cli(
+                [
+                    "package",
+                    str(fixture["demo"]),
+                    "--work",
+                    str(fixture["work"]),
+                    "--out-dir",
+                    str(root / "missing-out"),
+                    "--json",
+                ]
+            )
+            self.assertEqual(missing_code, 2)
+            self.assertEqual(missing_payload["error"]["code"], "VALIDATION")
+            self.assertIn("manifest.json", missing_err)
+            self.assertIn("--no-artifacts", missing_err)
+
+    def test_package_rejects_bad_report_version_and_missing_files(self) -> None:
+        from autodemo.bundle import package_demo
+        from autodemo.schema import load_demo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self._make_fixture(root)
+            demo = load_demo(str(fixture["demo"]), allow_unresolved_env=True)
+            with self.assertRaisesRegex(ValueError, "version 只能包含"):
+                package_demo(demo, version="../bad", work=str(fixture["work"]), out_dir=str(root / "o1"))
+            with self.assertRaisesRegex(ValueError, "报告状态为 failed"):
+                package_demo(
+                    demo,
+                    work=str(self._make_fixture(root / "failed", status="failed")["work"]),
+                    out_dir=str(root / "o2"),
+                )
+            with self.assertRaisesRegex(FileNotFoundError, "找不到构建报告"):
+                package_demo(demo, work=str(root / "no-work"), out_dir=str(root / "o3"))
+
+            work2 = root / "work2"
+            work2.mkdir()
+            bad_report = self._write(
+                work2 / "report.json",
+                json.dumps({"status": "ok", "demo": "sample", "output": str(root / "missing.mp4")}),
+            )
+            self.assertTrue(bad_report.is_file())
+            with self.assertRaisesRegex(FileNotFoundError, "成片不存在"):
+                package_demo(demo, work=str(work2), out_dir=str(root / "o4"), with_artifacts=False)
+
+            code, payload, err, raw = self._run_cli(
+                [
+                    "package",
+                    str(fixture["demo"]),
+                    "--work",
+                    str(fixture["work"]),
+                    "--version",
+                    "../bad",
+                    "--out-dir",
+                    str(root / "o5"),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 2, raw + err)
+            self.assertEqual(payload["error"]["code"], "VALIDATION")
+            self.assertEqual(payload["error"]["type"], "ValueError")
+
+    def test_distribute_catalog_is_idempotent_and_package_can_auto_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self._make_fixture(root)
+            pkg_out = root / "pkgs"
+            code1, p1, err1, raw1 = self._run_cli(
+                [
+                    "package", str(fixture["demo"]), "--work", str(fixture["work"]),
+                    "--version", "1.0.0", "--out-dir", str(pkg_out), "--json",
+                ]
+            )
+            self.assertEqual(code1, 0, raw1 + err1)
+            code2, p2, err2, raw2 = self._run_cli(
+                [
+                    "package", str(fixture["demo"]), "--work", str(fixture["work"]),
+                    "--version", "1.1.0", "--out-dir", str(pkg_out), "--json",
+                ]
+            )
+            self.assertEqual(code2, 0, raw2 + err2)
+
+            shared = root / "shared"
+            dist_code, dist_payload, dist_err, dist_raw = self._run_cli(
+                [
+                    "distribute", p1["archive"], p2["archive"], "--to", str(shared),
+                    "--base-url", "https://cdn.example.test/demos/", "--json",
+                ]
+            )
+            self.assertEqual(dist_code, 0, dist_raw + dist_err)
+            self.assertEqual(len(dist_payload["packages"]), 2)
+            catalog_path = shared / "distribution.json"
+            html_path = shared / "distribution.html"
+            self.assertEqual(dist_payload["catalog"], str(catalog_path))
+            self.assertEqual(dist_payload["html"], str(html_path))
+            self.assertEqual(dist_payload["base_url"], "https://cdn.example.test/demos")
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual(catalog["kind"], "autodemo-distribution")
+            self.assertEqual(catalog["schema_version"], 1)
+            self.assertEqual(catalog["base_url"], "https://cdn.example.test/demos")
+            self.assertEqual([item["version"] for item in catalog["packages"]], ["1.0.0", "1.1.0"])
+            self.assertEqual(catalog["latest"]["sample"]["version"], "1.1.0")
+            entry = catalog["packages"][1]
+            self.assertEqual(entry["name"], "sample")
+            self.assertEqual(entry["title"], "<Auto & Demo>")
+            self.assertEqual(entry["url"], "https://cdn.example.test/demos/sample-1.1.0.zip")
+            self.assertEqual(entry["sha256"], p2["sha256"])
+            self.assertEqual(entry["size"], p2["size"])
+            self.assertEqual(entry["landing"], "index.html")
+            self.assertEqual(entry["readme"], "README.md")
+            copied = shared / "sample-1.1.0.zip"
+            self.assertTrue(copied.is_file())
+            self.assertEqual(copied.stat().st_size, p2["size"])
+            html = html_path.read_text(encoding="utf-8")
+            self.assertIn("sample-1.1.0.zip", html)
+            self.assertIn("sample-1.0.0.zip", html)
+            self.assertIn("https://cdn.example.test/demos/sample-1.1.0.zip", html)
+            self.assertIn("&lt;Auto &amp; Demo&gt;", html)
+            self.assertNotIn("<Auto & Demo>", html)
+
+            auto_code, auto_payload, auto_err, auto_raw = self._run_cli(
+                [
+                    "package", str(fixture["demo"]), "--work", str(fixture["work"]),
+                    "--version", "2.0.0", "--out-dir", str(pkg_out),
+                    "--dist-dir", str(shared), "--base-url", "https://cdn.example.test/demos",
+                    "--json",
+                ]
+            )
+            self.assertEqual(auto_code, 0, auto_raw + auto_err)
+            self.assertEqual(auto_payload["distribution"]["entry"]["version"], "2.0.0")
+            self.assertEqual(
+                auto_payload["distribution"]["entry"]["url"],
+                "https://cdn.example.test/demos/sample-2.0.0.zip",
+            )
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual([item["version"] for item in catalog["packages"]], ["1.0.0", "1.1.0", "2.0.0"])
+            self.assertEqual(catalog["latest"]["sample"]["version"], "2.0.0")
+
+            again_code, again_payload, again_err, again_raw = self._run_cli(
+                ["distribute", p1["archive"], "--to", str(shared), "--json"]
+            )
+            self.assertEqual(again_code, 0, again_raw + again_err)
+            self.assertEqual(len(again_payload["packages"]), 3)
+            html_again = html_path.read_text(encoding="utf-8")
+            self.assertEqual(html_again.count("sample-1.0.0.zip"), html.count("sample-1.0.0.zip"))
+
+            bad_dist = root / "bad-dist"
+            bad_dist.mkdir()
+            (bad_dist / "distribution.json").write_text("not-json", encoding="utf-8")
+            bad_code, bad_payload, bad_err, _ = self._run_cli(
+                ["distribute", p1["archive"], "--to", str(bad_dist), "--json"]
+            )
+            self.assertEqual(bad_code, 2)
+            self.assertEqual(bad_payload["error"]["code"], "VALIDATION")
+            self.assertIn("无法读取 JSON 文件", bad_err)
+
+            missing_code, missing_payload, _, _ = self._run_cli(
+                ["distribute", str(root / "nope.zip"), "--to", str(shared), "--json"]
+            )
+            self.assertEqual(missing_code, 1)
+            self.assertEqual(missing_payload["status"], "failed")
+
+    def test_mcp_package_and_distribute_tools(self) -> None:
+        from autodemo import mcp_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self._make_fixture(root, name="mcp-sample")
+            pkg = mcp_server.package_deliverables(
+                str(fixture["demo"]),
+                work=str(fixture["work"]),
+                out_dir=str(root / "mcp-pkgs"),
+                version="3.0.0",
+                no_artifacts=True,
+            )
+            self.assertEqual(pkg["exit_code"], 0)
+            self.assertEqual(pkg["version"], "3.0.0")
+            dist = mcp_server.distribute_deliverables(
+                [pkg["archive"]], str(root / "mcp-shared"), base_url="https://cdn.example.test/m"
+            )
+            self.assertEqual(dist["exit_code"], 0)
+            self.assertEqual(dist["packages"][0]["name"], "mcp-sample")
+            self.assertTrue((root / "mcp-shared" / "distribution.html").is_file())
+            failed = mcp_server.package_deliverables(
+                str(fixture["demo"]), work=str(root / "missing-work"), out_dir=str(root / "x")
+            )
+            self.assertEqual(failed["exit_code"], 1)
+            self.assertEqual(failed["status"], "failed")
 
 
 if __name__ == "__main__":

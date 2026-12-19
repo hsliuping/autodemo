@@ -58,6 +58,8 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
    `findings` 清空或仅剩预期项，且 `media.duration`、音视频流存在，才算验收通过。
    需要交付视频之外产物时跑 `export_artifacts`（CLI：`autodemo export ...`），读 `manifest.json`
    的 `chapters` / `shots` / `findings` 与各产物路径。
+   需要把全部交付物打包成分发件时跑 `package_deliverables`（或 `export_artifacts` 前用
+   `run_build(..., artifacts=True)`），再用 `distribute_deliverables` 发布到分发目录。
 
 ## 工具与 CLI 对照
 
@@ -73,6 +75,8 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 | `get_failure_evidence` | 读取 `<work>/evidence/` | 证据清单、文本预览、findings |
 | `diagnose_quality_findings` | 读取报告 `findings` | 按类别分组并补全建议动作 |
 | `rerun_failed_shots` | `autodemo build ... --retry-failed` | 只重跑上次失败镜头 |
+| `package_deliverables` | `autodemo package ...` | 将成片/字幕/报告/多格式产物打成自包含交付包（目录+zip+manifest+校验和+离线页） |
+| `distribute_deliverables` | `autodemo distribute ... --to` | 将交付包 zip 复制到分发目录并更新 `distribution.json`/`distribution.html` |
 
 ## 多格式产物与批量交付
 
@@ -104,6 +108,14 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - YAML 支持顶层 `include`（相对路径，仅合并 `components/setup/preflight/include`，检测循环）与 `components`/`use` 参数化组件（`params` 列表或 `{名: 默认值|null}`，`null` 为必填；组件内用 `{{ args.名 }}`；同文件/跨文件重名、未定义组件、循环引用、缺参/多参在加载期报 `VALIDATION`）。
 - YAML 顶层 `preflight:` 声明 `env` / `files` / `tcp`（`host:port` 或 `{host,port,timeout}`）/ `http`（URL 或 `{url, expect_status, contains, timeout}`，相对 URL 拼 `demo.base_url`，缺省接受 2xx/3xx，指定状态码时 4xx/5xx 也按预期判定）。
 - 先跑检查：CLI `autodemo preflight demo.yaml --json`（退出码 0 全通过 / 1 有失败 / 2 校验错误）。`record`/`build` 也会自动执行，未通过时不录屏，错误码为 `ENVIRONMENT`（非 `SELECTOR`），报告含 `preflight` 检查明细；此时按失败项启动服务、导出环境变量或准备文件后重跑，不要改选择器。
+
+## 交付包与分发（M9）
+
+- 前提：`<work>/report.json` 存在且 `status=ok`；缺省取报告 `output/burned/srt` 的成片、硬字幕与字幕，多格式产物从 `--artifacts` → 报告 `manifest` → `<成片目录>/<成片名>-artifacts` → `dist/<name>-artifacts` 探测。
+- CLI `autodemo package <demo.yaml> --work <work> [--version 1.0.0] [--out-dir dist] [--no-artifacts] [--dist-dir serve] [--base-url URL] --json`（MCP `package_deliverables`）。
+- 产物：`dist/<name>-<version>/` 与 `dist/<name>-<version>.zip`（包内前缀 `<name>-<version>/`），含 `index.html` 离线落地页、`README.md`、`package-manifest.json`（`kind=autodemo-package`，含 entrypoints/files+sha256/chapters/findings/totals）、`checksums.sha256`（可 `sha256sum -c`）、`video/`、`subtitles/`、`report/report.json`、`artifacts/**`。
+- 分发：`autodemo distribute <zip...> --to <dir> [--base-url URL] --json`（MCP `distribute_deliverables`）；复制 zip 并生成/更新 `distribution.json`（`kind=autodemo-distribution`，`packages[]` 按 name+version 去重、`latest{name: 条目}`、`base_url`）与 `distribution.html` 目录页。
+- 退出码：报告非 `ok`/版本或名称非法/分发索引损坏等校验错误为 `2`，缺报告/成片/交付包等文件错误为 `1`；找不到多格式产物时提示先 `export`/`build --artifacts` 或加 `--no-artifacts`。
 
 ## 报告与证据速查
 

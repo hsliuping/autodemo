@@ -15,6 +15,7 @@ from typing import Iterable
 
 from . import __version__
 from .artifacts import export_artifacts
+from .bundle import DEFAULT_VERSION, distribute_packages, package_demo, publish_package
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, write_meta
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
@@ -710,6 +711,54 @@ def _export(args) -> dict:
     return result
 
 
+def _package(args) -> dict:
+    demo = load_demo(args.demo, args.context, allow_unresolved_env=True)
+    result = package_demo(
+        demo,
+        version=args.version,
+        work=args.work,
+        out_dir=args.out_dir,
+        report=args.report,
+        artifacts=args.artifacts,
+        video=args.video,
+        burned=args.burned,
+        srt=args.srt,
+        title=args.title,
+        subtitle=args.subtitle,
+        with_artifacts=not args.no_artifacts,
+    )
+    if args.dist_dir:
+        published = publish_package(result["archive"], args.dist_dir, base_url=args.base_url)
+        result["distribution"] = {
+            "dist_dir": published["dist_dir"],
+            "catalog": published["catalog"],
+            "html": published["html"],
+            "base_url": published["base_url"],
+            "archive": published["archive"],
+            "url": published["entry"]["url"],
+            "sha256": published["sha256"],
+            "size": published["size"],
+            "entry": published["entry"],
+        }
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    say(f"[交付包] 目录 {result['package_dir']}")
+    say(f"[交付包] 压缩包 {result['archive']}（{result['size']} 字节，SHA-256 {result['sha256']}）")
+    say(f"[交付包] 清单 {result['manifest']} · 校验和 {result['checksums']}")
+    if args.dist_dir:
+        say(f"[分发] 目录 {result['distribution']['dist_dir']} · 索引 {result['distribution']['catalog']}")
+        say(f"[分发] 页面 {result['distribution']['html']}")
+    return result
+
+
+def _distribute(args) -> dict:
+    result = distribute_packages(list(args.packages), args.to, base_url=args.base_url)
+    say = (lambda *a, **k: None) if getattr(args, "json", False) else print
+    for entry in result.get("published", result["packages"]):
+        say(f"[分发] {entry['name']} {entry['version']} -> {entry['archive']}（{entry['sha256']}）")
+    say(f"[分发] 目录 {result['dist_dir']} · 索引 {result['catalog']} · 页面 {result['html']}")
+    return result
+
+
 def _discover_demos(patterns: list[str]) -> list[Path]:
     found: list[Path] = []
     for pattern in patterns:
@@ -957,6 +1006,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="关键帧取自每镜旁白窗口内的比例位置（0-1）",
     )
     p.set_defaults(func=_export)
+
+    p = sub.add_parser(
+        "package",
+        parents=[common],
+        help="打包最终交付物为交付目录与 zip（含 manifest、校验和、离线演示页），可同时分发",
+    )
+    p.add_argument("demo", help="demo.yaml 路径")
+    p.add_argument("--context", help="外部系统生成的 demo-context.json")
+    p.add_argument("--work", default="build_demo", help="中间产物目录（读取其中的 report.json）")
+    p.add_argument("--report", default=None, help="构建报告 JSON，默认 <work>/report.json")
+    p.add_argument("-o", "--out-dir", default="dist", help="交付包输出目录，默认 dist")
+    p.add_argument("--artifacts", default=None, help="多格式产物目录（含 manifest.json），默认从报告/成片旁推导")
+    p.add_argument("--no-artifacts", action="store_true", help="不打包多格式产物，仅打包视频/字幕/报告")
+    p.add_argument("--video", default=None, help="成片视频；默认取构建报告 output")
+    p.add_argument("--burned", default=None, help="硬字幕视频；默认取构建报告 burned")
+    p.add_argument("--srt", default=None, help="字幕文件；默认取构建报告 srt 或成片同名 .srt")
+    p.add_argument("--title", default=None, help="交付包标题；默认取 artifacts manifest 或 demo.name")
+    p.add_argument("--subtitle", default=None, help="交付包副标题；默认取 artifacts manifest")
+    p.add_argument("--version", default=DEFAULT_VERSION, help=f"交付包版本号，默认 {DEFAULT_VERSION}")
+    p.add_argument("--dist-dir", default=None, help="打包后同时复制到分发目录并更新 distribution.json")
+    p.add_argument("--base-url", default=None, help="分发目录对外基础 URL，用于生成下载链接")
+    p.set_defaults(func=_package)
+
+    p = sub.add_parser(
+        "distribute",
+        parents=[common],
+        help="将已有交付包 .zip 分发到目录并更新目录清单 distribution.json 与索引页",
+    )
+    p.add_argument("packages", nargs="+", help="交付包 .zip 路径")
+    p.add_argument("--to", required=True, help="分发目录（可设为静态文件服务器目录）")
+    p.add_argument("--base-url", default=None, help="分发目录对外基础 URL，用于生成下载链接")
+    p.set_defaults(func=_distribute)
 
     p = sub.add_parser(
         "build-all",

@@ -134,23 +134,28 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → SRT + 成片；`--burn` 时增加硬字幕版本） |
 | `autodemo export <demo.yaml>` | 从已有构建结果导出多格式产物（PPTX/封面/关键帧/图文卡片/文字稿/manifest） |
 | `autodemo build-all <demo.yaml...>` | 批量构建多个 demo，汇总成功/失败/复用/质检/时长/待审片项 |
+| `autodemo package <demo.yaml>` | 将构建报告、成片、字幕与多格式产物打成自包含交付包（目录 + zip + manifest + 校验和） |
+| `autodemo distribute <pkg.zip...> --to <dir>` | 将已有交付 zip 复制到分发目录，更新 `distribution.json` 与 `distribution.html` |
 | `autodemo record-screen out.mp4 --seconds 60` | 录制物理屏幕（DXGI 桌面复制，回退 gdigrab），用于无法自动化的桌面应用 |
 
 常用参数：
 
 | 参数 | 可用命令 | 作用 |
 | --- | --- | --- |
-| `--context <json>` | `preflight/record/voice/compose/build/export/build-all` | 加载外部系统生成的通用上下文和变量 |
+| `--context <json>` | `preflight/record/voice/compose/build/export/build-all/package` | 加载外部系统生成的通用上下文和变量 |
 | `--only <shot-id>` | `record/voice/build` | 只强制重建指定镜头；可重复传入，也可用逗号分隔 |
 | `--force` | `record/voice/build` | 强制重建全部镜头素材 |
 | `--burn` | `build/compose/build-all` | 额外输出硬字幕版本（按 `demo.subtitle` 样式烧录） |
 | `--artifacts` | `build/build-all` | 构建完成后导出多格式产物到 `<out 目录>/<name>-artifacts` |
-| `--title <文本>` / `--subtitle <文本>` | `build/export` | 封面、PPTX 与文字稿的标题/副标题，默认 `demo.name` |
-| `--work <dir>` | `build/compose/export/build-all` | 中间产物目录；`compose`/`export` 默认读取 `<work>/shots` 和 `<work>/audio` |
+| `--title <文本>` / `--subtitle <文本>` | `build/export/package` | 封面、PPTX 与文字稿的标题/副标题，默认 `demo.name` |
+| `--work <dir>` | `build/compose/export/build-all/package` | 中间产物目录；`compose`/`export` 默认读取 `<work>/shots` 和 `<work>/audio` |
 | `--work-root <dir>` | `build-all` | 批量构建的中间产物根目录，每个 demo 用 `<work-root>/<文件名>`，默认 `build_all` |
-| `--out-dir <dir>` | `build-all` | 批量成片输出目录，默认 `dist` |
+| `--out-dir <dir>` | `build-all/package` | 批量成片输出目录；package 交付包输出目录，默认 `dist` |
 | `--continue-on-error` | `build-all` | 某个 demo 失败后继续处理其余 demo（默认遇错即停） |
-| `--report <path>` | `build/export/build-all` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json` |
+| `--report <path>` | `build/export/build-all/package` | 报告路径；`build` 默认 `<work>/report.json`，`export` 默认读取同名报告，`build-all` 默认 `<work-root>/build-all-report.json` |
+| `--version <版本>` | `package` | 交付包版本号，默认 `1.0.0` |
+| `--dist-dir <dir>` | `package` | 打包后同时发布到该分发目录并更新 `distribution.json` |
+| `--base-url <URL>` | `package/distribute` | 分发目录对外基础 URL，用于生成下载链接 |
 | `--keyframe-at <0~1>` | `export` | 关键帧取帧位置（镜头旁白时长的比例），默认 `0.6` |
 | `--video <mp4>` | `export` | 指定主视频路径（缺省按报告 `output` → `<work>/<name>.mp4` → `dist/<name>.mp4` 探测） |
 | `--debug` | 全部命令 | 出错时输出完整堆栈 |
@@ -249,6 +254,36 @@ preflight:
 
 - `autodemo preflight demo.yaml --json` 只跑检查并返回 `{status, checks, exit_code}`（任一失败退出码 `1`、`error.code=ENVIRONMENT`、`type=PreflightError`）；全部通过退出码 `0`。
 - `record`/`build` 等执行前自动运行 `preflight`：未通过时**不开始录制**，报告附带 `preflight` 检查明细，`failure-context` 的建议动作会提示先按失败项准备环境。
+
+## 交付包与分发（M9）
+
+将一次成功构建的全部交付物（视频、硬字幕版、字幕、构建报告、封面、关键帧、图文卡片、PPTX、文字稿、离线落地页）打成一个自包含交付包：
+
+```bash
+# 先构建（含产物），再打包
+autodemo package examples/example.yaml --work build_demo --version 1.0.0 --out-dir dist --json
+
+# 打包后直接发布到分发目录
+autodemo package examples/example.yaml --work build_demo --version 1.0.0 \
+  --out-dir dist --dist-dir serve --base-url https://cdn.example.test/demos
+
+# 把已有交付包 zip 批量分发（幂等；同 name+version 覆盖）
+autodemo distribute dist/example-1.0.0.zip dist/example-1.1.0.zip \
+  --to serve --base-url https://cdn.example.test/demos --json
+
+# 预览分发目录（任意静态文件服务器）
+python -m http.server 8080 --directory serve
+```
+
+- `package` 读取 `<work>/report.json`（要求 `status=ok`，可用 `--report` 指定）；成片默认取报告 `output`，硬字幕取 `burned`，字幕取 `srt` 或成片同名 `.srt`（可用 `--video/--burned/--srt` 覆盖）。
+- 多格式产物从 `--artifacts`、报告 `manifest`、`<成片目录>/<成片名>-artifacts` 或 `dist/<name>-artifacts` 顺序探测；找不到时报 `VALIDATION` 并提示先 `export`/`build --artifacts` 或加 `--no-artifacts` 只打包视频。
+- 产物布局：`<out-dir>/<name>-<version>/` 暂存目录与 `<out-dir>/<name>-<version>.zip`（条目带 `<name>-<version>/` 前缀）：
+  - `index.html` 离线交付页（视频 + 下载按钮 + 章节卡片 + 交付文件表 + 质检发现），`README.md`，`package-manifest.json`，`checksums.sha256`；
+  - `video/<成片>`、`video/<硬字幕>`、`subtitles/<字幕>`、`report/report.json`、`artifacts/**`（含 `artifacts/manifest.json`）。
+- `package-manifest.json`（`kind=autodemo-package`）含 `name/version/demo{title,subtitle,duration,shot_count,findings_count}`、`entrypoints`、`files[{path,role,size,sha256,media_type}]`、`chapters[]`、`findings[]` 与 `totals`；章节的 `keyframe/card` 改写为包内相对路径。
+- `checksums.sha256` 为逐行 `<sha256>  <相对路径>`（含 `package-manifest.json`），解压后可在包目录执行 `sha256sum -c checksums.sha256` 校验。
+- 分发目录内生成机器可读 `distribution.json`（`kind=autodemo-distribution`、`packages[]`、`latest{name: 最新发布条目}`、`base_url`）和可浏览的 `distribution.html`；设置 `--base-url` 时下载链接为 `<base-url>/<zip文件名>`，否则为相对文件名。
+- 报告状态非 `ok`、版本/名称非法、分发目录索引损坏等校验错误退出码 `2`；缺少报告/成片/交付包等文件错误退出码 `1`；`package` 的 `--json` 输出含 `package_dir/archive/manifest/checksums/entrypoints/chapters/files/sha256/size`（带 `--dist-dir` 时附 `distribution`）。
 
 ## Windows 桌面应用（platform: win32）
 
