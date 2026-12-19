@@ -1,0 +1,46 @@
+# autodemo 示例：把本文件改成你的应用即可
+# 运行: autodemo build examples/example.yaml --burn
+demo:
+  name: example-demo
+  base_url: https://your-app.example.com   # 你的 Web 应用地址
+  viewport: {width: 1920, height: 1080}
+  voice: zh-CN-YunxiNeural                 # 或 zh-CN-XiaoxiaoNeural
+  rate: "+8%"                              # 语速
+  headless: false                          # true = 后台录屏
+  lead: 0.5                                # 每镜头旁白前的静音秒数
+  tail: 1.0                                # 旁白结束后定格秒数
+  subtitle_max_chars: 20                   # 单条字幕最大字数
+
+# setup：每个镜头开拍前跑一次（如登录），不导出画面；cookie 会保留
+setup:
+  - goto: /login
+  - fill: {selector: "#username", text: "demo"}
+  - fill: {selector: "#password", text: "demo1234"}
+  - click: "text=登录"
+  - wait_for: ".dashboard"
+
+# shots：每个镜头 = 一段独立录屏 + 一段旁白 + 自动字幕
+shots:
+  - id: open
+    narration: |
+      这是一个自动演示。工具会打开页面、执行预置操作，并同步生成配音和字幕。
+    steps:
+      - goto: /dashboard
+      - wait: 2
+
+  - id: search
+    narration: |
+      在搜索框输入关键词，页面会即时过滤结果。
+    steps:
+      - goto: /dashboard
+      - fill: {selector: "input.search", text: "订单"}
+      - wait: 2
+
+  - id: detail
+    narration: |
+      点击任意一行进入详情页。画面短于旁白时，最后一帧会自动定格补齐。
+    steps:
+      - goto: /dashboard
+      - click: ".result-row:first-child"
+      - wait_for: ".detail-panel"
+      - wait: 2

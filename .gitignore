@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+build/
+dist/
+demo/
+demo-assets/
+*.egg-info/
+.venv/
+venv/
+.trae/
+build_demo/
+*.webm
+*.mp4
+*.mp3
+*.srt

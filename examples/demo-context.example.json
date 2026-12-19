@@ -1,0 +1,8 @@
+{
+  "base_url": "http://127.0.0.1:3000",
+  "variables": {
+    "login_path": "/login",
+    "search_text": "示例内容",
+    "detail_path": "/items/1"
+  }
+}

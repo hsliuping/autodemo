@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autodemo"
+version = "0.1.0"
+description = "Auto demo video pipeline: Playwright screen recording + edge-tts narration + SRT subtitles + ffmpeg compositing"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["demo", "screencast", "playwright", "tts", "subtitles", "video"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Topic :: Multimedia :: Video :: Capture",
+]
+dependencies = [
+    "playwright>=1.40",
+    "edge-tts>=6.1",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["ruff"]
+
+[project.scripts]
+autodemo = "autodemo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
