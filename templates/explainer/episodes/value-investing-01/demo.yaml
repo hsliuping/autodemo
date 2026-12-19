@@ -1,0 +1,91 @@
+# 投资流派拆解 · 价值投资 01 样板集
+# 运行前在仓库根目录启动静态舞台服务：
+#   python -m http.server 8791 -d templates/explainer
+# 然后：
+#   autodemo build templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 --burn
+demo:
+  name: value-investing-01
+  base_url: http://127.0.0.1:8791
+  viewport: {width: 1920, height: 1080}
+  voice: zh-CN-YunxiNeural
+  rate: "+5%"
+  headless: true
+  lead: 0.5
+  tail: 1.0
+  subtitle_max_chars: 22
+  quality:
+    freeze_frame_ratio: 0.7
+    min_freeze_duration: 3.0
+
+shots:
+  - id: open-conflict
+    narration: |
+      2026 年 12 月，巴菲特去世了，全网纪念铺天盖地，中文投资圈的反应却很分裂。一边把他当神供着，语录刷屏；另一边翻出 A 股的反例冷笑：价值投资在 A 股就是个笑话。两种态度都有拥趸，也都不对了一半。当神供着的人，记住的是语录，不是方法；冷笑的人呢，环境变了，参数没跟着变，就断定方法失效。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#open-conflict"
+      - wait_for: ".scene.is-active"
+      - wait: 29
+
+  - id: from-graham
+    narration: |
+      巴菲特的方法，是从一次反叛开始的。他的老师格雷厄姆认为，价值是静态的清算价值：价格远低于清算价值时买入，捡的是烟蒂。巴菲特早年也这么干，但很快发现，便宜的公司往往是坏公司。芒格和费雪把他推向了另一边：以合理的价格，买伟大的公司。重点不在伟大的公司，而在于价值的定义变了——从静态数字，变成公司未来几十年能创造的现金，折算到今天。价格是市场预期的贴现，内在价值是独立估算，二者必须分开。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#from-graham"
+      - wait_for: ".scene.is-active"
+      - wait: 39
+
+  - id: three-questions
+    narration: |
+      把这两个概念分开之后，巴菲特真正留下的，是把三个问题分开问：第一，市场价格隐含了什么预期？第二，我独立估算的内在价值是多少？第三，价格相对内在价值，有没有足够的折扣？由此才有了机构投资者的工作语言：预期差，是你的判断与市场隐含假设之间的差；安全边际，是价格相对你估算价值的折扣。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#three-questions"
+      - wait_for: ".scene.is-active"
+      - wait: 29
+
+  - id: four-variables
+    narration: |
+      那这套东西到 A 股灵不灵？不灵的部分是真的，但不对的部分也是真的。拆开看，A 股至少改了四个环境变量。第一，玩家结构：散户成交占比高，市场先生更情绪化，偏离幅度更大，持续更久。第二，股东回报漏损：账面利润不等于股东拿到的现金，分红和治理必须单独考核。第三，政策横切：一纸文件就能改写盈利结构，持续期要给短，政策敏感性要单独定价。第四，产业结构：周期股占比高，而周期股最便宜的时候，往往是最贵的。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#four-variables"
+      - wait_for: ".scene.is-active"
+      - wait: 43
+
+  - id: bull-case
+    narration: |
+      A 股没有推翻价值投资，它只是把方法里的每个参数都调严了：安全边际要更厚，持续期要更短，治理要单独考核，周期股要换框架。而方法内核在 A 股不但成立，而且因为偏离幅度更大，更值得认真对待。对没有方法的人，这是绞肉机；对判断可靠的人，更大的错误定价，也可能带来更好的赔率。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#bull-case"
+      - wait_for: ".scene.is-active"
+      - wait: 27
+
+  - id: reverse-dcf
+    narration: |
+      具体方法从哪开始？价格是市场预期的贴现，这句话反过来用，就是实战里最锋利的一把刀：已知价格，反推假设。教科书教人正着算，估出现金流，算出目标价，但参数全是预测，动一动结果就天上地下。方向反了就通了：股价就挂在行情软件上，是市场用真金白银投出来的已知数；真正未知的，是市场到底假设了什么。DCF 不是计算器，是反推镜。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#reverse-dcf"
+      - wait_for: ".scene.is-active"
+      - wait: 34
+
+  - id: math
+    narration: |
+      拿一个虚构的养猪公司算一遍，所有数字都是示意。市值 1800 亿，年出栏 6000 万头，头均市值就是 3000 元一头。如果给正常化头均利润 200 元十倍估值，对应 2000 元一头。市场给了 3000 元，仍按十倍反推，隐含的正常化利润大约是 300 元。再按 1700 元的完全成本折算，隐含猪价大约是每公斤 16.7 元。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#math"
+      - wait_for: ".scene.is-active"
+      - wait: 31
+
+  - id: three-tests
+    narration: |
+      反推完，真正的分析才开始。问三个问题：第一，隐含的是什么故事？赌猪价反转和赌成本领先，验证方式和失效条件完全不同。第二，这个故事你认同吗？你比市场多懂的部分，才是预期差来源；知道得一样多，那只是波动。第三，故事错了，杀的是哪一段？盈利预期和估值倍数可能同时下修，先算清代价有多深。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#three-tests"
+      - wait_for: ".scene.is-active"
+      - wait: 33
+
+  - id: outro
+    narration: |
+      巴菲特的方法从没有过时，过时的是照搬他的参数。他对 A 股投资者真正有用的遗产，是那个定义级的洞察：价格是市场预期的贴现，内在价值是对未来现金流的独立估算。先分清二者，再谈预期差和安全边际。下一篇，我们讲所有人都看过、也最容易被它骗的指标：ROE。
+    steps:
+      - goto: "/stage.html?episode=value-investing-01#outro"
+      - wait_for: ".scene.is-active"
+      - wait: 27

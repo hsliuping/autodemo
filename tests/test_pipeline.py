@@ -1725,5 +1725,66 @@ class McpServerTests(unittest.TestCase):
                     mcp_server.run_shot(str(demo), "missing", work=str(root / "work"))
 
 
+class ExplainerTemplateTests(unittest.TestCase):
+    """模板层最小版本：舞台资源、场景数据与 demo.yaml / 口播稿保持一致。"""
+
+    ROOT = Path(__file__).resolve().parent.parent / "templates" / "explainer"
+    EPISODE = ROOT / "episodes" / "value-investing-01"
+
+    def test_stage_assets_exist_and_are_linked(self) -> None:
+        html = (self.ROOT / "stage.html").read_text(encoding="utf-8")
+        self.assertIn("./theme.css", html)
+        self.assertIn("./stage.js", html)
+        stage_js = (self.ROOT / "stage.js").read_text(encoding="utf-8")
+        self.assertIn("window.EXPLAINER_SCENES", stage_js)
+        self.assertIn("is-active", stage_js)
+        theme = (self.ROOT / "theme.css").read_text(encoding="utf-8")
+        self.assertIn("1920px", theme)
+        self.assertIn("1080px", theme)
+        # 持续氛围动画：避免静态讲解页被 freezedetect 判成冻结帧
+        self.assertIn("stage-breathe", theme)
+        self.assertIn("ambient-breathe", theme)
+
+    def test_episode_scenes_match_demo_shots_and_script(self) -> None:
+        import re
+
+        scenes_js = (self.EPISODE / "scenes.js").read_text(encoding="utf-8")
+        self.assertTrue(scenes_js.lstrip().startswith("window.EXPLAINER_SCENES"))
+        scene_ids = re.findall(r'^\s{6}id: "([^"]+)"', scenes_js, flags=re.M)
+        layouts = re.findall(r'^\s{6}layout: "([^"]+)"', scenes_js, flags=re.M)
+        self.assertEqual(len(scene_ids), 9)
+        self.assertEqual(len(layouts), 9)
+        self.assertEqual(len(set(scene_ids)), 9)
+
+        stage_js = (self.ROOT / "stage.js").read_text(encoding="utf-8")
+        for layout in layouts:
+            self.assertIn(f'case "{layout}":', stage_js, f"stage.js 缺少布局 {layout}")
+
+        demo = load_demo(self.EPISODE / "demo.yaml")
+        self.assertEqual([shot.id for shot in demo.shots], scene_ids)
+        self.assertEqual((demo.viewport.width, demo.viewport.height), (1920, 1080))
+        script = (self.EPISODE / "script.md").read_text(encoding="utf-8")
+        for shot in demo.shots:
+            hash_steps = [
+                step["goto"]
+                for step in shot.steps
+                if isinstance(step, dict) and "goto" in step
+            ]
+            self.assertTrue(hash_steps, f"{shot.id} 缺少 goto 步骤")
+            self.assertTrue(
+                hash_steps[0].endswith(f"#episode=value-investing-01#{shot.id}")
+                or (
+                    "episode=value-investing-01" in hash_steps[0]
+                    and hash_steps[0].endswith(f"#{shot.id}")
+                ),
+                f"{shot.id} 的 goto 未指向对应场景：{hash_steps[0]}",
+            )
+            self.assertIn(
+                " ".join(shot.narration.split()),
+                " ".join(script.split()),
+                f"script.md 缺少镜头 {shot.id} 的口播稿",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

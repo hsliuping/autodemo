@@ -58,6 +58,16 @@
 - 测试：`extension/test/*.test.js`（node:test，20 个）覆盖行定位、findings→诊断、证据汇总、CLI 跑真实 `validate`、git diff 与扩展激活（stub vscode + 真实 CLI）；Python 侧补 `validate` 用例，全量 56 个测试通过。
 - vsix 产物构建于 `out/autodemo-0.1.0.vsix`（未跟踪）；已在 VS Code 实测 `code --install-extension` / `--uninstall-extension` 通过，Trae 内需按 `extension/README.md` 手动安装并走 5 步交互验证。
 
+## P1（内容生产）：`templates/explainer/` 模板层 + 第一集样板 ✅ 已完成（2026-12-19）
+
+- 边界：模板层是可替换的上层资产（舞台 HTML/CSS/JS + 分镜数据 + 口播稿），放在 autodemo 仓库但**不进入核心引擎**；Agent 负责写结构化分镜（`scenes.js` + `demo.yaml` + `script.md`），autodemo 负责录制/配音/字幕/质检。
+- `templates/explainer/`：`stage.html` + `theme.css` + `stage.js`。1920×1080 深蓝金主题；9 种布局 `hero / compare / threeq / grid4 / statement / formula / math / steps3 / outro`；顶部系列标签、底部免责声明与进度条；`.rise` 逐项入场动画；`.scene.is-active` 供录制等待。
+- 持续氛围动画（`ambient-breathe` + `stage-breathe`）保证静态讲解页帧间像素变化高于 `freezedetect -60dB`，避免 `FREEZE_FRAME` 误报。
+- 样板集 `templates/explainer/episodes/value-investing-01/`：`scenes.js`（9 个场景）、`demo.yaml`（9 个镜头，旁白与 `wait` 时长匹配配音时长）、`script.md`（分镜表 + 口播稿 + 复核清单）。来源文章 `TradingAgentsCN/docs/08-blog/investment-schools/value-investing-01-buffett-a-share.md`。
+- 运行方式：`python -m http.server 8791 -d templates/explainer` 启动本地静态服务，再 `autodemo build templates/explainer/episodes/value-investing-01/demo.yaml --work out/vi01 -o out/vi01/value-investing-01.mp4 --burn`。
+- 测试：`ExplainerTemplateTests` 校验舞台资源、布局覆盖、`scenes.js` 与 `demo.yaml` 镜头/场景 id 一致性、`goto` 指向对应场景、`script.md` 包含全部口播稿。
+- 实测：9 镜录制 + edge-tts 配音 + 字幕 + 合成（约 4 分 44 秒成片）+ 质检，无 `BLANK_PAGE` / `BLACK_FRAME` / `FREEZE_FRAME` / `SILENCE` / `AUDIO_*` / `SUBTITLE_*` findings。
+
 ## 顺序与依赖
 
 M1 → M2（可并行写 checker 接口）→ M3 → M4 → M5。M1 + M2 构成“Agent 能诊断”的最小闭环，也是 MCP/IDE 的地基。
