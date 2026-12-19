@@ -2,6 +2,7 @@
 
 > 版本：v0.1 ｜ 日期：2026-12-17 ｜ 状态：v0.1 已实现，AI 驱动协议待执行
 > AI 驱动的具体执行手册见 [ai-runbook-trial.md](ai-runbook-trial.md)（内部资料）。
+> 产品定位、竞品调研与分阶段发展建议见 [product-strategy.md](product-strategy.md)（2026-12-19 研究稿，已按 **Agent/CLI/MCP/IDE 插件优先** 修正）。
 
 ## 1. 背景（为什么做）
 
@@ -11,7 +12,8 @@
    - 微软开源 Skill Recorder：产出 SKILL.md/Automation 给 Agent 复用，**不产出视频**，也不重放 UI 点击；
    - 剪映「图文成片」/腾讯智影：文本→TTS+字幕+**素材库画面**，不含屏幕操作；
    - Guidde / Loom AI：接近但为收费 SaaS，画面样式不可控。
-   - 结论：**"屏幕操作演示 + TTS 配音 + 字幕"全链路开源方案空缺**；模块都是现成开源件（Playwright 录屏、edge-tts 配音、ffmpeg 合成），缺的只是拼装。
+   - 结论（2026-12-17）：**"屏幕操作演示 + TTS 配音 + 字幕"全链路开源方案空缺**；模块都是现成开源件（Playwright 录屏、edge-tts 配音、ffmpeg 合成），缺的只是拼装。
+   - 修正（2026-12-19）：Demo-as-Code 类开源项目（如 demo-machine、codevid）已出现，基础录屏/配音/字幕不再构成独占差异；autodemo 的优先方向转为 **Agent-native 的执行诊断层、CLI/MCP/IDE 入口、Web+Windows 双平台和真实项目的可重复维护**。
 4. **决策**：独立开源项目 **autodemo**（本仓库）；并要求 **AI Agent 驱动整个制作过程，人不操作**——AI 读资料、生成 YAML、跑流水线、核对产物，人只做最后审片。
 
 ## 2. 目标与非目标
@@ -34,8 +36,9 @@
 
 ## 3. 用户与场景
 
-- **主要用户：AI Agent**（编码代理 / 自动化流水线），按执行手册全流程操作；
-- 次要用户：产品/开发人员，为任意 Web 产品手工制作演示与教学视频。
+- **第一用户：编码 Agent / AI 编程工具**：通过 CLI、MCP/Skill 和 IDE 插件生成、执行、诊断、修复并重新验证 Demo YAML；
+- **第二用户：开发者、技术文档/DevRel 与产品演示维护者**：在 IDE、终端、CI 和版本库中维护可重复构建的视频、字幕、截图与操作步骤；
+- **后续用户：产品/客户成功团队与私有化场景**：用于版本发布、试用教程、Windows 桌面/内网应用演示和合规审查。
 
 ## 4. 功能需求
 
@@ -51,10 +54,13 @@
 | FR-8 | 物理屏幕录制兜底：DXGI 桌面复制优先（ffmpeg ddagrab），回退 gdigrab | ✅ 已实现 |
 | FR-9 | **AI 驱动协议**：资料清单 → YAML 生成规则 → 构建 → 校验 → 审片交接，见执行手册 | ⏳ 执行手册已写，待 AI 执行 |
 | FR-10 | **Windows 桌面应用支持**：`platform: web\|win32`（默认 web）；win32 用 UIA（pywinauto）确定性定位控件，自绘应用回退 OCR 文字锚点（rapidocr/pytesseract）与 OpenCV 模板匹配；桌面动作集 win_launch/win_activate/win_click/win_settext/win_type/win_hotkey/win_wait/win_wait_text/win_wait_image/win_scroll/win_screenshot；透明置顶点击穿透覆盖层绘制光标光环与点击波纹；失败时保存错误截图与可见窗口清单；Computer Use 视觉模型只离线用于编写 YAML，不进入运行时/重放路径；复用配音/字幕/合成与 `record-screen` 捕获 | ✅ 已实现（OCR 引擎为可选依赖，未安装时仅 `win_wait_text` 类动作报友好错误） |
+| FR-11 | **Agent/IDE 集成与录制质检（规划中）**：稳定 JSON CLI、统一报告与证据包；空白页/黑帧/冻结帧/静音/音频截断/字幕缺失/Web 控制台与网络错误/桌面窗口缺失等确定性 findings；`failure-context` 修复上下文；按镜头重跑；受控 MCP Server/Agent Skill；VS Code 兼容薄扩展（镜头树、证据预览、diff 审查、重试） | 📋 已确定为 v0.2–v0.3 优先方向，待拆解实现 |
 
 ## 5. 质量需求
 
 - 报错必须带镜头 id 与步骤内容，便于 AI 定位修复；
+- CLI 与报告应逐步提供稳定的机器可读 JSON、退出码、证据路径和错误分类，使外部 Agent、MCP、IDE 与 CI 可直接消费；
+- 空白页、黑帧、静音、网络/控制台错误等质检结果必须结构化，并允许 YAML 声明合法空状态、阈值和白名单，避免误报；
 - 同一 YAML 重跑产物应一致（TTS 为微软免费网络服务，音频可能有微差，可接受）；
 - 依赖缺失时报中文提示与安装命令（`autodemo check` 前置自检）。
 
@@ -87,5 +93,10 @@ src/autodemo/
 
 ## 8. 路线图
 
-- **v0.1（当前）**：单支 YAML 全流程可用；
-- **v0.2**：`build-all` 批量构建、单镜头重跑、鼠标指针模拟层、片头/片尾模板、登录态从环境变量注入。
+> 完整市场与产品方向分析见 [product-strategy.md](product-strategy.md)。以下仅保留与需求文档相关的阶段摘要。
+
+- **v0.1（当前基线）**：YAML 驱动的 Web/Windows 桌面录制、配音、字幕、ffmpeg 合成、单镜复用、失败诊断与构建报告均已具备；真实试用视频仍在补齐和稳定交付中。
+- **v0.2（Agent 可调用、结果可诊断）**：稳定 JSON CLI 与退出码、统一 `report.json`/证据包、`failure-context` 修复上下文；实现空白页/黑帧/冻结帧/静音/字幕/网络与控制台等确定性质检；完善按镜头重跑和可靠缓存键。
+- **v0.3（MCP/Skill 与薄 IDE 插件）**：提供受控 MCP Server 与 Agent Skill；开发 VS Code 兼容薄扩展，支持 YAML 校验、镜头树、运行/重试、findings、证据预览和 Agent diff 审查；在 Trae 与至少一个 CLI Agent 中验证“诊断 → 补丁 → 重跑 → 通过”闭环。
+- **v0.4（脚本复用、批量交付与多格式产物）**：批量构建与统一报告、复合动作/`include`/参数化组件、环境前置检查、选择器候选与失败证据增强；从同一动作图输出图文步骤、截图、`manifest.json`、章节与完整文字稿；增强 TTS 抽象、桌面 DPI/多显示器适配、隐私脱敏和 CI 示例。
+- **v0.5+（待设计伙伴验证后决定）**：团队协作、审查审批、私有产物库、SSO/RBAC、审计日志、定时构建和私有化控制台；在真实付费需求出现前不优先建设重型 SaaS 编辑器或互动 Demo 平台。
