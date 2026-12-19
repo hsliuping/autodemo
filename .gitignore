@@ -9,6 +9,7 @@ demo-assets/
 venv/
 .trae/
 build_demo/
+out/
 *.webm
 *.mp4
 *.mp3
