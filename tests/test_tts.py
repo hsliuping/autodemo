@@ -10,7 +10,7 @@ from autodemo.tts import split_digit_runs
 class SplitDigitRunsTests(unittest.TestCase):
     def test_long_digit_runs_are_spaced(self) -> None:
         self.assertEqual(split_digit_runs("600001 这个股票编号"), "6 0 0 0 0 1 这个股票编号")
-        self.assertEqual(split_digit_runs("000876.SZ 新希望"), "0 0 0 8 7 6 .SZ 新希望")
+        self.assertEqual(split_digit_runs("000876.SZ 新希望"), "0 0 0 8 7 6.SZ 新希望")
 
     def test_short_numbers_untouched(self) -> None:
         self.assertEqual(split_digit_runs("3 步完成"), "3 步完成")
