@@ -401,13 +401,13 @@ class NavigationMaskAndGateTests(unittest.TestCase):
         self.assertIsNotNone(timings.get("nav_hidden_at"))
 
     def test_leading_mask_gate_auto_trims_goto_shot(self) -> None:
-        from autodemo.record import leading_mask_gate_seconds
+        from autodemo.record import NAV_MASK_TRIM_SAFETY_SECONDS, leading_mask_gate_seconds
 
         shot = _load_shot("  - id: intro\n    narration: 开场。\n    steps:\n      - goto: /intro\n      - wait: 0.5\n")
-        # 片头以 goto 开场且未显式 record_after_ready：默认裁到遮罩隐藏点
+        # 片头以 goto 开场且未显式 record_after_ready：默认裁到遮罩隐藏点（含安全余量）
         gate, auto = leading_mask_gate_seconds(shot, 100.0, None, {"nav_hidden_at": 100.24})
         self.assertTrue(auto)
-        self.assertAlmostEqual(gate, 0.24, places=3)
+        self.assertAlmostEqual(gate, 0.24 + NAV_MASK_TRIM_SAFETY_SECONDS, places=3)
         # 遮罩未隐藏（如 ready 超时）时不裁，避免误删内容
         gate, auto = leading_mask_gate_seconds(shot, 100.0, None, {"nav_hidden_at": None})
         self.assertEqual((gate, auto), (0.0, False))
@@ -446,7 +446,7 @@ class NavigationMaskAndGateTests(unittest.TestCase):
             demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
         video_key = artifact_key(demo, demo.shots[0])
         audio_key = artifact_key(demo, demo.shots[0], audio=True)
-        self.assertEqual(video_key["inputs"].get("trim_leading_nav_mask"), 1)
+        self.assertEqual(video_key["inputs"].get("trim_leading_nav_mask"), 2)
         self.assertNotIn("trim_leading_nav_mask", audio_key["inputs"])
         cont_key = artifact_key(demo, demo.shots[1])
         self.assertNotIn("trim_leading_nav_mask", cont_key["inputs"])

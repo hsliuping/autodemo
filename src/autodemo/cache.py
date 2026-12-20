@@ -124,7 +124,7 @@ def artifact_key(
             and isinstance(shot.steps[0], dict)
             and "goto" in shot.steps[0]
         ):
-            payload["trim_leading_nav_mask"] = 1
+            payload["trim_leading_nav_mask"] = 2
     else:
         payload["window"] = demo.window
         payload["desktop"] = {

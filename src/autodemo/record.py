@@ -739,6 +739,9 @@ def run_steps(
     return first_ready_at
 
 
+NAV_MASK_TRIM_SAFETY_SECONDS = 0.12
+
+
 def leading_mask_gate_seconds(
     shot: Shot,
     shot_wall_start: float,
@@ -751,13 +754,17 @@ def leading_mask_gate_seconds(
     - 默认行为：镜头以 goto 开场时，遮罩隐藏前画面只有空白页与「页面加载中」
       遮罩，不应进入成片（否则视频封面就是加载卡），自动裁到遮罩隐藏点。
       这层保护由引擎兜底，不依赖 YAML 手工声明。
+    - 自动裁剪额外留出 ``NAV_MASK_TRIM_SAFETY_SECONDS`` 安全余量：遮罩隐藏到
+      下一帧渲染、以及录制视频时间戳相对 t0 的启动偏移，都会让隐藏瞬间之后
+      仍残留一两帧遮罩。
     """
     if shot.record_after_ready and first_ready_at is not None:
         return max(0.0, first_ready_at - shot_wall_start), False
     nav_hidden_at = timings.get("nav_hidden_at")
     starts_with_goto = bool(shot.steps) and _action_name(shot.steps[0]) == "goto"
     if starts_with_goto and nav_hidden_at is not None:
-        return max(0.0, nav_hidden_at - shot_wall_start), True
+        gate = max(0.0, nav_hidden_at - shot_wall_start) + NAV_MASK_TRIM_SAFETY_SECONDS
+        return gate, True
     return 0.0, False
 
 

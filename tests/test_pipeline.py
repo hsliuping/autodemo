@@ -326,6 +326,8 @@ class _DemoHandler(http.server.BaseHTTPRequestHandler):
 
 class PlaywrightRecordingTests(unittest.TestCase):
     def test_per_shot_recording_cookie_persistence_and_reuse(self) -> None:
+        if not _ffmpeg_available():
+            self.skipTest("ffmpeg 不可用：单镜自动裁掉片头遮罩需要 ffmpeg")
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
