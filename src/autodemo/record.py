@@ -220,12 +220,23 @@ def install_freeze_animations(context, enabled: bool) -> None:
     if not enabled:
         return
     context.add_init_script(
-        "(() => { const s = document.createElement('style'); s.textContent ="
-        " '*{transition:none!important;animation:none!important}'"
+        "(() => {"
+        " const css = '*{transition:none!important;animation:none!important}'"
         " + ' .el-loading-mask{background:transparent!important}'"
         " + ' .el-loading-mask .el-loading-spinner{display:none!important}'"
         " + ' .el-loading-mask .el-loading-text{display:none!important}';"
-        " (document.head || document.documentElement).appendChild(s); })();"
+        " const apply = () => {"
+        "   const root = document.head || document.documentElement;"
+        "   if (!root || document.getElementById('__autodemo_freeze_style')) return false;"
+        "   const s = document.createElement('style');"
+        "   s.id = '__autodemo_freeze_style';"
+        "   s.textContent = css;"
+        "   root.appendChild(s);"
+        "   return true;"
+        " };"
+        # 尽早注入；documentElement 尚未建立时等 DOMContentLoaded 再补
+        " if (!apply()) document.addEventListener('DOMContentLoaded', () => apply(), { once: true });"
+        "})();"
     )
 
 

@@ -265,6 +265,9 @@ class FreezeAnimationsTests(unittest.TestCase):
         # Playwright 只执行脚本不会调用裸箭头函数，必须写成 IIFE，否则禁动画 CSS 永不生效
         self.assertTrue(body.startswith("(() => {"), body[:20])
         self.assertTrue(body.endswith("})();"), body[-20:])
+        # 图卡页曾在 documentElement 未建立时裸 appendChild 报 null 错误：必须有空根守卫
+        self.assertIn("if (!root", body)
+        self.assertIn("DOMContentLoaded", body)
 
     def test_shot_level_override_parsing_and_cache_key(self) -> None:
         yaml_text = DEMO_YAML + (
