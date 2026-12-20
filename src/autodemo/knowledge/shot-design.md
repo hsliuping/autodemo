@@ -5,6 +5,7 @@
 Agent/人来做出，autodemo 负责用 `verify`、`preflight`、录制与质检把问题暴露出来。
 
 > 获取方式：CLI `autodemo knowledge shot-design`，或 MCP 工具 `get_knowledge(topic="shot-design")`。
+> 旁白与开场/收尾写法见 `narration` 主题（`autodemo knowledge narration`）。
 > 写 YAML 之前先读一遍；换 Agent 或换项目时也先用它对齐口径。
 
 ## 1. 先定信息点，再定镜头

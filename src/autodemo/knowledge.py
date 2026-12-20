@@ -19,6 +19,12 @@ TOPICS: dict[str, dict] = {
         "summary": "演示镜头如何拆分/合并、连续性规则与常见反例。",
         "file": "shot-design.md",
     },
+    "narration": {
+        "id": "narration",
+        "title": "旁白写作与叙事规范",
+        "summary": "开场、功能前说明、三拍叙事、收尾与口播稿写法。",
+        "file": "narration.md",
+    },
 }
 _HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 

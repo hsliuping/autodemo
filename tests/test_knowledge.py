@@ -19,6 +19,9 @@ class KnowledgePackTests(unittest.TestCase):
         self.assertIn("拆镜", guide["content"])
         self.assertIn("continuation", guide["content"])
         self.assertIn("知识", guide["content"])
+        narration = knowledge.get_guide("narration")
+        self.assertIn("功能前说明", narration["content"])
+        self.assertIn("开场", narration["content"])
         with self.assertRaises(ValueError):
             knowledge.get_guide("no-such-topic")
 
@@ -34,7 +37,9 @@ class KnowledgePackTests(unittest.TestCase):
             code = cli.main(["knowledge", "--json"])
         payload = json.loads(out.getvalue())
         self.assertEqual(code, 0)
-        self.assertEqual(payload["topics"][0]["id"], "shot-design")
+        topic_ids = [item["id"] for item in payload["topics"]]
+        self.assertEqual(topic_ids[0], "shot-design")
+        self.assertIn("narration", topic_ids)
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.main(["knowledge", "no-such", "--json"])
@@ -56,8 +61,9 @@ class KnowledgePackTests(unittest.TestCase):
         import pathlib
 
         repo_root = pathlib.Path(__file__).resolve().parents[1]
-        packaged = pathlib.Path(knowledge.__file__).parent / "knowledge" / "shot-design.md"
-        self.assertTrue(packaged.is_file())
+        kdir = pathlib.Path(knowledge.__file__).parent / "knowledge"
+        self.assertTrue((kdir / "shot-design.md").is_file())
+        self.assertTrue((kdir / "narration.md").is_file())
         pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn("[tool.setuptools.package-data]", pyproject)
         self.assertIn("knowledge/*.md", pyproject)

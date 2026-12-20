@@ -33,19 +33,22 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - CLI 兜底：任何子命令都支持 `--json`，输出统一报告结构；
   退出码 `0` 成功、`1` 执行失败、`2` 校验错误（YAML / 参数问题）。
 
-## 写 YAML 之前：先读知识包（分镜设计）
+## 写 YAML 之前：先读知识包（分镜设计 + 旁白叙事）
 
-镜头拆分/合并、连续性判断属于编辑决策，由 Agent/人做出；产品把踩过的坑沉淀为
-随包分发的知识包，写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
+镜头拆分/合并、连续性判断、开场与功能前的说明等叙事决策，都由 Agent/人做出；
+产品把踩过的坑沉淀为随包分发的知识包（`shot-design`、`narration`），
+写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
 
-- MCP：`get_knowledge(topic="shot-design")`（`topic="list"` 列出全部主题）
-- CLI：`autodemo knowledge shot-design`（`autodemo knowledge` 列出主题）
+- MCP：`get_knowledge(topic="shot-design")` / `get_knowledge(topic="narration")`（`topic="list"` 列出全部主题）
+- CLI：`autodemo knowledge shot-design` / `autodemo knowledge narration`（`autodemo knowledge` 列出主题）
 
 速记规则（详见知识包）：
 
 - 默认按「一镜一个主信息点」拆镜；单镜预计 >25s、步骤 >8 或显式等待 >15s 先考虑拆镜。
 - 一镜到底只用于连续操作本身就是卖点的场景，且时长 ≤25s。
 - 同一页面拆多镜：第 2 镜起 `continuation: true`（仅 web、非首镜、不与 `fresh_context` 互斥）；末镜不要挂 continuation。
+- 全片结构：开场（钩子+本集看点+进入操作）→ 功能逐段（每个功能前 1–2 句转场说明，按「定位→演示→小结」三拍）→ 收尾（回顾+统一合规声明+下一步）。
+- 单镜旁白 25–60 字、口语短句、术语首次给全称；旁白逐字进 YAML，不要为凑字幕改写。
 - `verify` 的 `STRUCTURE_WARN`（等待预算、末镜 continuation）是结构体检信号，按知识包调整分镜，不要只靠加等待硬撑。
 
 ## 固定流程
