@@ -37,6 +37,13 @@ TOPICS: dict[str, dict] = {
         "summary": "开录前必须重置/准备的数据、旁白数字对齐与常见数据踩坑。",
         "file": "data-prep.md",
     },
+    "env-setup": {
+        "id": "env-setup",
+        "title": "录制环境准备与环境检查",
+        "summary": "演示配置文件集中管理参数与密钥（不写明文）、开录前环境体检"
+        "（check/preflight/verify）、环境变化与重录纪律。",
+        "file": "env-setup.md",
+    },
     "nav-pitfalls": {
         "id": "nav-pitfalls",
         "title": "界面交互与等待条件踩坑（Element Plus 等）",

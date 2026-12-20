@@ -137,7 +137,7 @@ def list_voices_tool(locale: str = "", gender: str = "") -> dict:
 
 @mcp.tool(name="get_knowledge")
 def get_knowledge(topic: str = DEFAULT_TOPIC) -> dict:
-    """读取产品内置知识包（分镜设计、旁白叙事、系列级规划、演示数据准备、交互踩坑、发布验收清单）。
+    """读取产品内置知识包（分镜设计、旁白叙事、系列级规划、演示数据准备、录制环境准备、交互踩坑、发布验收清单）。
 
     写或修改 demo.yaml 前先读一次；topic="list" 列出全部主题。
     """

@@ -5,6 +5,7 @@
 - 新增：本地审片台 `autodemo studio [--root DIR] [--port 8899] [--no-open]`：只读 Web 界面，汇总分散在各目录的构建产物——按系列分组展示视频列表（系列名取 `demo.series`，无则按文件名前缀）→ 系列内视频列表（状态/时长/镜头数/findings）→ 单集成片与字幕预览 → 镜头看板（镜头画面/配音/旁白/时长/证据）→ 一键复制重跑命令；`--json` 只输出索引 JSON 不启动服务
 - 新增：VS Code 扩展「autodemo: 打开审片台」命令：自动在浏览器打开本地审片台，进程常驻至窗口关闭
 - 知识包新增两个主题：`nav-pitfalls`（导航走左侧菜单、Element Plus sub-menu 别重复点已展开分组、等待条件等结构别等空态文案）、`release-checklist`（逐镜缓存纪律、环境脱敏、发布前四件套、系列口径与本地安装版口径）；`shot-design` 补充导航规范与开场遮罩/首帧封面一节，`narration` 补充「旁白措辞与导航方式一致」
+- 知识包新增 `env-setup` 主题：演示配置文件集中管理参数与密钥（不写明文、不进版本控制）、开录前环境体检（`check` → `preflight` → `verify`）、环境变化重录纪律；`data-prep`/`release-checklist` 补充交叉引用
 
 ## v0.3.0 - 2026-12-20
 
