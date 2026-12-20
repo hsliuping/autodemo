@@ -21,6 +21,7 @@
     "onCommand:autodemo.openReport",
     "onCommand:autodemo.previewEvidence",
     "onCommand:autodemo.showAgentDiff",
+    "onCommand:autodemo.openStudio",
     "onLanguage:yaml"
   ],
   "contributes": {
@@ -41,6 +42,11 @@
           "type": "string",
           "default": "",
           "description": "可选的 demo-context.json 路径，传给 autodemo 的 --context。"
+        },
+        "autodemo.studioPort": {
+          "type": "number",
+          "default": 8899,
+          "description": "审片台（autodemo studio）本地端口，默认 8899。"
         }
       }
     },
@@ -79,6 +85,11 @@
         "command": "autodemo.previewEvidence",
         "title": "autodemo: 预览证据（截图/日志/视频）",
         "icon": "$(preview)"
+      },
+      {
+        "command": "autodemo.openStudio",
+        "title": "autodemo: 打开审片台",
+        "icon": "$(device-camera-video)"
       }
     ],
     "viewsContainers": {
@@ -129,6 +140,11 @@
           "command": "autodemo.showAgentDiff",
           "when": "view == autodemo.shots",
           "group": "navigation@6"
+        },
+        {
+          "command": "autodemo.openStudio",
+          "when": "view == autodemo.shots",
+          "group": "navigation@7"
         }
       ],
       "view/item/context": [

@@ -3,6 +3,8 @@
 const vscode = require("vscode");
 const path = require("node:path");
 const fs = require("node:fs");
+const http = require("node:http");
+const childProcess = require("node:child_process");
 const { runCli, resolvePython, buildCliEnv, resolveWorkDir } = require("./lib/cli");
 const { findShotLines } = require("./lib/yaml-lines");
 const {
@@ -13,6 +15,24 @@ const {
   normalizeSeverity,
 } = require("./lib/report");
 const { prepareAgentDiff } = require("./lib/git-diff");
+
+// 审片台服务子进程：扩展激活期间常驻，窗口关闭时结束
+let studioProcess = null;
+
+/** 探测审片台是否已就绪（GET /api/catalog 返回 200 即视为可用）。 */
+function probeStudio(url, timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const req = http.get(`${url}/api/catalog`, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
 
 function activate(context, api) {
   const vscodeApi = api || vscode;
@@ -320,6 +340,35 @@ function activate(context, api) {
     return runBuild(["build", demoPath, "--only", shotId], `运行镜头 ${shotId}`, demoPath);
   };
 
+  async function openStudio() {
+    const root = getWorkspaceRoot();
+    const port = Number(getConfig().get("studioPort", 8899)) || 8899;
+    const url = `http://127.0.0.1:${port}`;
+    output.appendLine(`$ 打开审片台：${url}（根目录 ${root}）`);
+    if (!(await probeStudio(url))) {
+      const python = resolvePython(getPython());
+      const args = ["-m", "autodemo.cli", "studio", "--root", root, "--port", String(port), "--no-open"];
+      output.appendLine(`$ ${python} ${args.join(" ")}`);
+      studioProcess = childProcess.spawn(python, args, {
+        cwd: root,
+        env: buildCliEnv(root),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      studioProcess.stdout.on("data", (chunk) => output.appendLine(chunk.toString().trim()));
+      studioProcess.stderr.on("data", (chunk) => output.appendLine(chunk.toString().trim()));
+      // 轮询等待服务就绪（最长约 20 秒）
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (await probeStudio(url)) break;
+      }
+    }
+    if (!(await probeStudio(url))) {
+      vscodeApi.window.showWarningMessage("审片台未就绪，请检查端口占用或 Python 环境后重试");
+      return;
+    }
+    await vscodeApi.env.openExternal(vscodeApi.Uri.parse(url));
+  }
+
   const commands = [
     ["autodemo.validateDemo", async () => {
       const demoPath = resolveDemoFile();
@@ -344,6 +393,7 @@ function activate(context, api) {
     ["autodemo.openReport", openReport],
     ["autodemo.previewEvidence", previewEvidence],
     ["autodemo.showAgentDiff", showAgentDiff],
+    ["autodemo.openStudio", openStudio],
   ];
   for (const [command, handler] of commands) {
     context.subscriptions.push(vscodeApi.commands.registerCommand(command, handler));
@@ -365,6 +415,11 @@ function activate(context, api) {
   refreshTree();
 }
 
-function deactivate() {}
+function deactivate() {
+  if (studioProcess) {
+    studioProcess.kill();
+    studioProcess = null;
+  }
+}
 
 module.exports = { activate, deactivate };

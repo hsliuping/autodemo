@@ -56,7 +56,11 @@ function createStub(options = {}) {
     Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
     DiagnosticRelatedInformation: class { constructor(location, message) { Object.assign(this, { location, message }); } },
     Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
-    Uri: { file: (fsPath) => ({ fsPath, path: fsPath.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "") }) },
+    Uri: {
+      file: (fsPath) => ({ fsPath, path: fsPath.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "") }),
+      parse: (value) => ({ fsPath: value, path: value, toString: () => value }),
+    },
+    env: { openExternal: () => Promise.resolve(true) },
     commands: {
       registerCommand: (command, handler) => {
         registered.set(command, handler);
@@ -145,6 +149,7 @@ test("扩展激活：注册命令、构建镜头树、校验写入诊断", { ski
     "autodemo.openReport",
     "autodemo.previewEvidence",
     "autodemo.showAgentDiff",
+    "autodemo.openStudio",
   ]) {
     assert.ok(stub.registered.has(command), `缺少命令注册：${command}`);
   }
