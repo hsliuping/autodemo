@@ -33,14 +33,14 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - CLI 兜底：任何子命令都支持 `--json`，输出统一报告结构；
   退出码 `0` 成功、`1` 执行失败、`2` 校验错误（YAML / 参数问题）。
 
-## 写 YAML 之前：先读知识包（分镜设计 + 旁白叙事）
+## 写 YAML 之前：先读知识包（分镜设计 + 旁白叙事 + 系列规划 + 数据准备）
 
 镜头拆分/合并、连续性判断、开场与功能前的说明等叙事决策，都由 Agent/人做出；
-产品把踩过的坑沉淀为随包分发的知识包（`shot-design`、`narration`），
+产品把踩过的坑沉淀为随包分发的知识包（`shot-design`、`narration`、`series`、`data-prep`），
 写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
 
-- MCP：`get_knowledge(topic="shot-design")` / `get_knowledge(topic="narration")`（`topic="list"` 列出全部主题）
-- CLI：`autodemo knowledge shot-design` / `autodemo knowledge narration`（`autodemo knowledge` 列出主题）
+- MCP：`get_knowledge(topic="shot-design")` / `get_knowledge(topic="narration")` / `get_knowledge(topic="series")` / `get_knowledge(topic="data-prep")`（`topic="list"` 列出全部主题）
+- CLI：`autodemo knowledge shot-design` / `autodemo knowledge narration` / `autodemo knowledge series` / `autodemo knowledge data-prep`（`autodemo knowledge` 列出主题）
 
 速记规则（详见知识包）：
 
@@ -52,6 +52,8 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - 音色与语速同一系列统一：默认男声 `zh-CN-YunxiNeural`，女声首选 `zh-CN-XiaoxiaoNeural`；完整目录见 MCP `list_voices` / CLI `autodemo voices`。
 - 金融编号（股票代码等）逐字念：YAML 照常写 `600001`，配音时自动拆分 4 位以上数字逐字读，字幕不变。
 - `verify` 的 `STRUCTURE_WARN`（等待预算、末镜 continuation）是结构体检信号，按知识包调整分镜，不要只靠加等待硬撑。
+- 系列级：先列视频清单（编号/标题/覆盖内容/观看顺序/状态），编号跟观看顺序走；文件命名 `demo/<系列前缀>-<两位序号>-<短主题>.yaml`，镜头 ID 用语义化英文连字符。
+- 数据准备：每集录制前先重置数据（`pre_record`）→ 登录体检（`preflight`）→ 关键页面可达；旁白数字与画面数据逐一对上，金融编号逐字念。
 
 ## 固定流程
 

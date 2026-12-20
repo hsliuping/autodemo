@@ -35,7 +35,7 @@ mcp = FastMCP(
         "autodemo 演示视频质检与构建工具集。"
         "固定闭环：validate_demo → run_shot/get_run_report → get_failure_evidence 或 "
         "diagnose_quality_findings → 修改 YAML → run_build/rerun_failed_shots。"
-        "写或改 YAML 前先调用 get_knowledge 读取分镜设计与连续性知识包；"
+        "写或改 YAML 前先调用 get_knowledge 读取分镜设计、旁白叙事、系列规划与数据准备知识包；"
         "需要切换配音音色时先用 list_voices 查看可用男女声。"
         "所有产出均为 JSON；失败时先读证据再提补丁。"
     ),
@@ -137,7 +137,7 @@ def list_voices_tool(locale: str = "", gender: str = "") -> dict:
 
 @mcp.tool(name="get_knowledge")
 def get_knowledge(topic: str = DEFAULT_TOPIC) -> dict:
-    """读取产品内置知识包（分镜设计：拆镜 vs 一镜到底、连续性规则与常见反例）。
+    """读取产品内置知识包（分镜设计、旁白叙事、系列级规划、演示数据准备）。
 
     写或修改 demo.yaml 前先读一次；topic="list" 列出全部主题。
     """

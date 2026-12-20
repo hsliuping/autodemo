@@ -25,6 +25,18 @@ TOPICS: dict[str, dict] = {
         "summary": "开场、功能前说明、三拍叙事、收尾与口播稿写法。",
         "file": "narration.md",
     },
+    "series": {
+        "id": "series",
+        "title": "系列级规划：视频清单、观看顺序与命名",
+        "summary": "一次做整套演示时的视频清单、观看顺序与文件/镜头命名规范。",
+        "file": "series.md",
+    },
+    "data-prep": {
+        "id": "data-prep",
+        "title": "演示数据准备清单",
+        "summary": "开录前必须重置/准备的数据、旁白数字对齐与常见数据踩坑。",
+        "file": "data-prep.md",
+    },
 }
 _HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 
