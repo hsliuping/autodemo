@@ -1,5 +1,21 @@
 # 更新日志
 
+## 未发布
+
+- 提交数量：9
+
+## 新增
+
+- 产品内置知识包随包分发：`autodemo knowledge shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）与 `autodemo knowledge narration`（开场结构、功能前转场说明、三拍叙事、收尾与口播稿写法），MCP 暴露 `get_knowledge` (de9e5cc, 04c643b)
+- 音色目录：内置 15 个男女声/方言/英文音色，`autodemo voices` 与 MCP `list_voices` 可查；`demo.voice` 写入目录内 id 即可切换女声/男声，换音色自动失效旧音频 (fb34a71)
+- TTS 数字读法：4 位及以上连续数字按字符逐字念（股票代码等金融编号），字幕保持 YAML 原文 (4a866c5, aafe16f)
+
+## 修复
+
+- 禁动画：支持镜头级 `freeze_animations` 覆盖并纳入缓存键；init script 改为 IIFE，并对 `documentElement` 判空兜底（图卡页不再报错） (f8d2841, 91e49e5)
+- `verify`：占位符检查前先代入 `--context` 与 YAML 内 variables；等待预算随镜头数缩放，避免长片误报 (073730b)
+- 发布：`release --update-version` 同步更新 VS Code 扩展清单版本 (025cf75)
+
 ## v0.2.0 - 2026-12-19
 
 - 发布日期：2026-12-19

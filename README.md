@@ -129,7 +129,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo check` | 检查 ffmpeg/ffprobe/playwright/Chromium/edge-tts（桌面依赖、多格式产物依赖为可选项） |
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
 | `autodemo preflight <demo.yaml>` | 只跑环境前置检查（`preflight` 声明的环境变量/文件/TCP/HTTP/tools，以及 `demo.login` 登录体检、`demo.disk_min_gb` 磁盘余量与 ffmpeg 探测），不录制不构建 |
-| `autodemo verify <demo.yaml> [--srt x.srt]` | 交付校验：SRT 与 YAML 旁白逐字核对（剥离汉字与 ASCII 间空格属可接受差异）、未解析占位符/未设置环境变量、等待预算与末镜 continuation 提示 |
+| `autodemo verify <demo.yaml> [--srt x.srt]` | 交付校验：SRT 与 YAML 旁白逐字核对（剥离汉字与 ASCII 间空格属可接受差异）、未解析占位符/未设置环境变量（占位符检查前会先代入 `--context` 的 variables 与 YAML 内 `variables`）、等待预算（随镜头数缩放）与末镜 continuation 提示 |
 | `autodemo voices [--locale zh-CN] [--gender male/female]` | 音色目录（默认男声 `zh-CN-YunxiNeural`，女声如 `zh-CN-XiaoxiaoNeural`）；`demo.voice` 写入目录内 id 即可切换，换音色自动失效旧音频 |
 | `autodemo knowledge [topic]` | 产品内置知识包：`shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）与 `narration`（开场/功能前说明/三拍叙事/收尾与口播稿写法）；`knowledge` 不带参数列出主题，`--json` 返回机器可读内容 |
 | `autodemo cards serve <dir> [--port 8765]` | 拉起图卡素材静态服务（`demo.cards_dir` 配置后 `record`/`build` 会自动拉起并在结束时关闭） |
@@ -248,6 +248,8 @@ shots:
 - 质检新增 `WHITE_SCREEN`（连续 ≥3 帧纯白/无结构画面）、`CUT`/`PAD`（镜头视频超出 target 被裁切 / 不足 target 克隆末帧）与失败现场 `visibility.json`（失败元素祖先链的 display/visibility/opacity 与 collapse 状态）。
 - `continuation: true` 的末镜切分已改为输出侧 `-ss` 精确重编码；末镜挂 continuation 会在录制与 `verify` 中给出提示。
 - 分镜设计与叙事经验（何时拆镜、何时一镜到底、同页 continuation 规则；开场结构、功能前转场说明、三拍叙事与收尾）随包分发为知识包：`autodemo knowledge shot-design` / `autodemo knowledge narration` 或 MCP `get_knowledge`，写 YAML 前由外部 Agent/人阅读对齐口径。
+- 配音与音色：`demo.voice` 取值见 `autodemo voices`（默认男声 `zh-CN-YunxiNeural`，女声首选 `zh-CN-XiaoxiaoNeural`），MCP 可用 `list_voices` 查询；`rate` 全片统一，换音色或语速会自动失效旧音频缓存。
+- TTS 数字读法：合成前会把 4 位及以上连续数字按字符逐字念（股票代码等金融编号，如 `600001` 读「六零零零零一」），SRT 字幕保持 YAML 原文；短数字与百分比正常读。
 
 ## 脚本复用与环境前置检查（M8）
 

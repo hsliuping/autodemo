@@ -1,4 +1,4 @@
-"""Deterministic cache keys for recorded shots and synthesized audio."""
+"""镜头录屏与配音音频的确定性缓存键。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def package_version(name: str) -> str:
 
 
 def browser_version() -> str:
-    """Playwright package version; Chromium build is pinned to it."""
+    """Playwright 包版本；Chromium 构建与之绑定。"""
     return package_version("playwright")
 
 
@@ -30,7 +30,7 @@ def _digest(payload: dict) -> str:
 
 
 def cache_key(payload: dict) -> dict:
-    """Build a cache key entry from an arbitrary input payload (e.g. clip inputs)."""
+    """把任意输入载荷（如 clip 输入）转成缓存键条目。"""
     return {"key": _digest(payload), "inputs": payload}
 
 
@@ -42,7 +42,7 @@ def artifact_key(
     ffmpeg_version: str = "",
     audio: bool = False,
 ) -> dict:
-    """Build the cache key describing every input that shapes one artifact."""
+    """构建描述单个产物全部影响输入的缓存键。"""
     payload: dict = {
         "platform": demo.platform,
         "base_url": demo.base_url,
@@ -123,7 +123,7 @@ def is_reusable(artifact: str | Path, key: dict) -> bool:
 
 
 def mark_reused(artifact: str | Path, key: dict) -> None:
-    """Backfill meta for legacy artifacts so later runs reuse them consistently."""
+    """为旧版本产物回填 meta，保证后续运行能一致地复用。"""
     artifact = Path(artifact)
     if artifact.is_file() and read_meta(artifact) is None:
         write_meta(artifact, key)

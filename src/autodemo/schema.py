@@ -1,4 +1,4 @@
-"""Demo specification loaded from YAML."""
+"""从 YAML 加载的演示规格定义。"""
 
 from __future__ import annotations
 
@@ -647,8 +647,7 @@ def load_demo(
     if not isinstance(d, dict):
         raise ValueError("demo 段必须是 YAML 映射")
 
-    # A generated context represents the current prepared environment and wins
-    # over the reusable YAML default.
+    # 生成的 context 代表当前已准备好的环境，优先于 YAML 内可复用的默认值。
     if context.get("base_url"):
         d["base_url"] = context["base_url"]
 

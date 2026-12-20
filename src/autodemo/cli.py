@@ -1,4 +1,4 @@
-"""Command line interface."""
+"""命令行入口。"""
 
 from __future__ import annotations
 
@@ -550,7 +550,7 @@ def _compose(args) -> dict:
 
 
 def _failed_shot_ids(report_path: Path, demo: Demo) -> list[str] | None:
-    """Read the previous report and return shot ids that failed last time."""
+    """读取上次构建报告，返回上次失败的镜头 ID 列表。"""
     if not report_path.is_file():
         raise ValueError(f"未找到上次构建报告：{report_path}，无法使用 --retry-failed")
     try:
@@ -579,7 +579,7 @@ def _failed_shot_ids(report_path: Path, demo: Demo) -> list[str] | None:
 
 
 def _shot_id_from_exception(exc: BaseException, demo: Demo | None) -> str | None:
-    """Best-effort shot id for a failed build, from structured attrs or message."""
+    """尽力识别失败镜头 ID：优先结构化属性，其次从报错信息提取。"""
     known = {shot.id for shot in demo.shots} if demo is not None else None
     candidate = getattr(exc, "shot_id", None)
     if isinstance(candidate, str) and (known is None or candidate in known):

@@ -1,4 +1,4 @@
-"""Thin wrappers around ffmpeg / ffprobe."""
+"""ffmpeg / ffprobe 的轻量封装。"""
 
 from __future__ import annotations
 

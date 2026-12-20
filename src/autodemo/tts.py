@@ -1,4 +1,4 @@
-"""edge-tts narration synthesis."""
+"""edge-tts 旁白配音合成。"""
 
 from __future__ import annotations
 

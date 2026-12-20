@@ -1,4 +1,4 @@
-"""Per-shot browser recording with Playwright."""
+"""逐镜头浏览器录制（Playwright）。"""
 
 from __future__ import annotations
 
@@ -135,12 +135,12 @@ CURSOR_INIT_SCRIPT = r"""
 
 
 def install_cursor_highlight(context) -> None:
-    """Inject a generic cursor/click highlight into every recorded page."""
+    """向每个录制页面注入通用鼠标光环与点击波纹。"""
     context.add_init_script(CURSOR_INIT_SCRIPT)
 
 
 def install_mask_selectors(context, selectors: list[str]) -> None:
-    """Hide caller-specified sensitive elements before first paint."""
+    """首帧渲染前按 demo.mask_selectors 隐藏敏感元素。"""
     if not selectors:
         return
 
@@ -211,7 +211,7 @@ def _set_cursor_hidden(page: Page, hidden: bool) -> None:
             hidden,
         )
     except Exception:
-        # The cursor layer must never break the requested browser action.
+        # 光环层任何异常都不能中断用户请求的浏览器动作。
         pass
 
 
@@ -381,7 +381,7 @@ def _run_hook(item: str, *, label: str) -> None:
 
 
 class ShotRecordError(RuntimeError):
-    """Recording finished but the shot artifact is missing."""
+    """录制已结束但镜头产物缺失。"""
 
     def __init__(self, shot_id: str, message: str) -> None:
         super().__init__(message)
@@ -420,7 +420,7 @@ def _action_target(action: str, step: dict) -> str:
 
 
 def _install_diagnostics(page: Page) -> dict:
-    """Collect console, page errors and failed requests for Agent evidence."""
+    """采集 console、页面异常与失败请求，作为外部 Agent 的排障证据。"""
     diag: dict = {
         "console": [],
         "pageerror": [],
@@ -510,7 +510,7 @@ def _capture_failure(
             shutil.copy2(shot_png, evidence / "error.png")
         (evidence / "dom.html").write_text(html, encoding="utf-8")
     except Exception:
-        # Diagnostics must not replace the original automation error.
+        # 诊断采集失败时不能覆盖原始自动化错误。
         pass
     if selector:
         summary = _ancestor_visibility(page, selector)
@@ -593,7 +593,7 @@ def _split_continuous_clip(
     end: float | None,
     total: float | None,
 ) -> None:
-    """Cut one shot out of a continuous recording, re-encoding for frame accuracy."""
+    """从连续录制中切出单个镜头，重新编码保证帧精确。"""
     start = max(start, 0.0)
     if total is not None:
         if start >= total - 0.05:
@@ -819,7 +819,7 @@ def record_shots(
                     )
                     page = shot_ctx.new_page()
                 if demo.page_background:
-                    # Chromium only: 把渲染器默认底色（含导航提交瞬间的空白帧）设为深色
+                    # 仅 Chromium：把渲染器默认底色（含导航提交瞬间的空白帧）设为深色
                     color = _cdp_color(demo.page_background)
                     if color:
                         try:

@@ -43,7 +43,7 @@ mcp = FastMCP(
 
 
 def _run_cli(argv: list[str]) -> dict:
-    """Run a CLI subcommand with --json and return its JSON payload + exit code."""
+    """以 --json 方式执行 CLI 子命令，返回 JSON 结果与退出码。"""
     argv = [*argv, "--json"]
     out = io.StringIO()
     err = io.StringIO()
@@ -72,7 +72,7 @@ def _run_cli(argv: list[str]) -> dict:
 
 
 def _default_work(demo: str, work: str | None) -> Path:
-    """Default work dir sits next to the demo so agents never scatter artifacts."""
+    """默认工作目录放在 demo 旁边，避免外部 Agent 把产物散落到各处。"""
     return Path(work).expanduser().resolve() if work else Path(demo).expanduser().parent / "build_demo"
 
 
@@ -105,7 +105,7 @@ def _kind(path: Path) -> str:
 
 
 def _evidence_files(root: Path, *, max_bytes: int = 20000) -> list[dict]:
-    """Inventory evidence files with size and text preview for Agents."""
+    """列出证据文件的大小与文本预览，供外部 Agent 排障。"""
     files: list[dict] = []
     if not root.is_dir():
         return files
