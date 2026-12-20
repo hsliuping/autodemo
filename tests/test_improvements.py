@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import tempfile
@@ -300,6 +299,172 @@ class FreezeAnimationsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(ValueError):
                 load_demo(_write(Path(td), "demo.yaml", yaml_text))
+
+
+class NavigationMaskAndGateTests(unittest.TestCase):
+    def test_nav_overlay_init_script_covers_document_start(self) -> None:
+        from autodemo.record import install_nav_overlay
+
+        scripts: list[str] = []
+
+        class _Context:
+            def add_init_script(self, script: str) -> None:
+                scripts.append(script)
+
+        install_nav_overlay(_Context(), "正在进入授权页")
+        self.assertEqual(len(scripts), 1)
+        body = scripts[0]
+        self.assertIn("document.documentElement", body)
+        self.assertIn("__autodemo_nav_loading", body)
+        self.assertIn("DOMContentLoaded", body)
+        self.assertIn("__autodemoShowNavOverlay", body)
+        self.assertIn("__autodemoHideNavOverlay", body)
+        self.assertIn("正在进入授权页", body)
+        self.assertIn("background: #e6ebf4", body)
+
+    def test_ready_release_hides_nav_overlay(self) -> None:
+        from autodemo.record import _ready_release_js
+
+        js = _ready_release_js()
+        self.assertIn("__autodemoHideNavOverlay", js)
+
+    def test_run_steps_returns_ready_gate_and_skips_auto_hide(self) -> None:
+        from autodemo.record import run_steps
+
+        class _Page:
+            def __init__(self) -> None:
+                self.evaluated: list[str] = []
+                self.waited_load = False
+
+            def goto(self, url: str, timeout: int, wait_until: str) -> None:
+                self.url = url
+
+            def wait_for_load_state(self, state: str, timeout: int) -> None:
+                self.waited_load = True
+
+            def evaluate(self, js: str, arg=None) -> None:
+                self.evaluated.append(js)
+
+            def wait_for_selector(self, selector: str, timeout: int) -> None:
+                self.selector = selector
+
+        page = _Page()
+        ready_at = run_steps(
+            page,
+            [
+                {"goto": "/settings/license"},
+                {"ready": {"selector": ".license-page", "timeout": 1}},
+            ],
+            "http://127.0.0.1:9156",
+            shot_id="license",
+        )
+        self.assertIsNotNone(ready_at)
+        self.assertFalse(page.waited_load)
+        self.assertTrue(any("__autodemoShowNavOverlay" in js for js in page.evaluated))
+        self.assertTrue(any("__autodemoHideNavOverlay" in js for js in page.evaluated))
+
+    def test_run_steps_without_ready_auto_hides(self) -> None:
+        from autodemo.record import run_steps
+
+        class _Page:
+            def __init__(self) -> None:
+                self.evaluated: list[str] = []
+
+            def goto(self, url: str, timeout: int, wait_until: str) -> None:
+                pass
+
+            def wait_for_load_state(self, state: str, timeout: int) -> None:
+                pass
+
+            def evaluate(self, js: str) -> None:
+                self.evaluated.append(js)
+
+        page = _Page()
+        self.assertIsNone(
+            run_steps(page, [{"goto": "/card.html"}], "http://127.0.0.1:8765", shot_id="card")
+        )
+        self.assertTrue(any("__autodemoHideNavOverlay" in js for js in page.evaluated))
+
+    def test_record_after_ready_parsing_and_cache_key(self) -> None:
+        yaml_text = DEMO_YAML + (
+            "  - id: gated\n"
+            "    narration: 就绪后开始。\n"
+            "    record_after_ready: true\n"
+            "    steps:\n"
+            "      - goto: /open\n"
+            "      - ready:\n"
+            "          selector: body\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
+        self.assertFalse(demo.shots[0].record_after_ready)
+        self.assertTrue(demo.shots[1].record_after_ready)
+        key = artifact_key(demo, demo.shots[1])
+        self.assertTrue(key["inputs"]["record_after_ready"])
+
+
+class CacheSecretRedactionTests(unittest.TestCase):
+    def test_artifact_metadata_never_contains_env_secret_values(self) -> None:
+        from unittest.mock import patch
+
+        yaml_text = DEMO_YAML + (
+            "  - id: secret-fill\n"
+            "    narration: 密钥输入。\n"
+            "    steps:\n"
+            "      - fill:\n"
+            "          selector: 'input[type=password]'\n"
+            "          text: 'super-secret-token-value'\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
+        with patch.dict(
+            os.environ,
+            {"AUTODEMO_APP_TOKEN": "super-secret-token-value"},
+            clear=False,
+        ):
+            key = artifact_key(demo, demo.shots[1])
+        raw = json.dumps(key, ensure_ascii=False)
+        self.assertNotIn("super-secret-token-value", raw)
+        self.assertIn("***redacted***", raw)
+        self.assertTrue(key["inputs"]["secret_fingerprints"])
+
+
+class UniformFrameTests(unittest.TestCase):
+    def test_solid_background_is_flat_but_text_card_is_not(self) -> None:
+        from PIL import Image, ImageDraw
+
+        from autodemo.qc import _classify_uniform_color, _uniform_frame_metrics
+
+        flat = Image.new("RGB", (320, 180), (230, 235, 244))
+        flat_std, flat_mean = _uniform_frame_metrics(flat)
+        self.assertLess(flat_std, 6.0)
+        self.assertEqual(_classify_uniform_color(flat_mean), "bg-bluegray")
+
+        card = Image.new("RGB", (320, 180), (230, 235, 244))
+        draw = ImageDraw.Draw(card)
+        draw.rounded_rectangle((42, 46, 278, 134), radius=16, fill=(255, 255, 255))
+        draw.text((70, 78), "TradingAgents 试用开场卡", fill=(30, 41, 59))
+        card_std, _ = _uniform_frame_metrics(card)
+        self.assertGreater(card_std, 6.0)
+
+    def test_uniform_quality_defaults_and_yaml_override(self) -> None:
+        yaml_text = (
+            "demo:\n"
+            "  name: uniform-qc\n"
+            "  base_url: http://127.0.0.1:9\n"
+            "  quality:\n"
+            "    uniform_min_duration: 0.8\n"
+            "    uniform_error_duration: 2.5\n"
+            "shots:\n"
+            "  - id: open\n"
+            "    narration: 旁白。\n"
+            "    steps:\n"
+            "      - wait: 0.1\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
+        self.assertEqual(demo.quality.uniform_min_duration, 0.8)
+        self.assertEqual(demo.quality.uniform_error_duration, 2.5)
 
 
 if __name__ == "__main__":

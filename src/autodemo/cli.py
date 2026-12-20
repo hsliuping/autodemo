@@ -26,7 +26,13 @@ from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_cli
 from .knowledge import get_guide, list_topics
 from .voices import DEFAULT_VOICE, list_voices
 from .preflight import require_preflight, run_preflight
-from .qc import check_subtitles, check_video_quality, check_white_screen, make_finding
+from .qc import (
+    check_subtitles,
+    check_uniform_frame,
+    check_video_quality,
+    check_white_screen,
+    make_finding,
+)
 from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
 from .screen import record_screen
@@ -646,6 +652,11 @@ def _build(args) -> dict:
             for finding in found:
                 print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")
             for finding in check_white_screen(
+                meta["clip"], meta["id"], demo.quality, evidence_dir=evidence_dir
+            ):
+                print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")
+                clip_findings[meta["id"]].append(finding)
+            for finding in check_uniform_frame(
                 meta["clip"], meta["id"], demo.quality, evidence_dir=evidence_dir
             ):
                 print(f"[质检] 镜头 {meta['id']}: {finding['code']} - {finding['message']}")

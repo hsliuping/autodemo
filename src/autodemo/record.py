@@ -16,7 +16,14 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Page, sync_playwright
 
 from .av import ensure_tool, ffmpeg, ffprobe_duration, probe_media
-from .cache import artifact_key, browser_version, is_reusable, mark_reused, write_meta
+from .cache import (
+    artifact_key,
+    browser_version,
+    is_reusable,
+    mark_reused,
+    read_meta,
+    write_meta,
+)
 from .qc import check_blank_page, check_page_diagnostics
 from .schema import SUPPORTED_ACTIONS, Demo, Shot
 
@@ -215,6 +222,104 @@ def _set_cursor_hidden(page: Page, hidden: bool) -> None:
         pass
 
 
+def install_nav_overlay(context, text: str = "页面加载中") -> None:
+    """在 document-start 安装不依赖 body 的加载遮罩。
+
+    整页 goto 从提交导航到 SPA 首屏渲染之间可能露出浏览器/页面底色。遮罩由
+    init script 尽早挂到 documentElement，默认覆盖加载期；业务镜头通过 ready
+    步骤或 goto 后的自动收起逻辑释放，避免把无内容空段录进成片。
+    """
+    script = r"""
+(() => {
+  if (window.__autodemo_nav_overlay_installed) return;
+  window.__autodemo_nav_overlay_installed = true;
+  var STYLE_ID = "__autodemo_nav_overlay_style";
+  var BOX_ID = "__autodemo_nav_overlay";
+  var TEXT = __TEXT__;
+
+  function ensure() {
+    var root = document.documentElement;
+    if (!root) return;
+    var style = document.getElementById(STYLE_ID);
+    if (!style) {
+      style = document.createElement("style");
+      style.id = STYLE_ID;
+      style.textContent = [
+        "html.__autodemo_nav_loading #" + BOX_ID + " { display: flex; }",
+        "#" + BOX_ID + " {",
+        "  display: none;",
+        "  position: fixed;",
+        "  inset: 0;",
+        "  z-index: 2147483646;",
+        "  align-items: center;",
+        "  justify-content: center;",
+        "  background: #e6ebf4;",
+        "  color: #1e293b;",
+        "  font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;",
+        "  pointer-events: none;",
+        "}",
+        "#" + BOX_ID + " .autodemo-nav-card {",
+        "  min-width: 300px;",
+        "  padding: 28px 34px;",
+        "  border-radius: 18px;",
+        "  background: rgba(255,255,255,0.96);",
+        "  border: 1px solid rgba(148,163,184,0.35);",
+        "  box-shadow: 0 18px 50px rgba(15,23,42,0.14);",
+        "  text-align: center;",
+        "  font-size: 24px;",
+        "  font-weight: 700;",
+        "  letter-spacing: 0.04em;",
+        "}",
+        "#" + BOX_ID + " .autodemo-nav-sub {",
+        "  margin-top: 10px;",
+        "  font-size: 14px;",
+        "  font-weight: 400;",
+        "  color: #64748b;",
+        "}"
+      ].join("\n");
+      root.appendChild(style);
+    }
+    var box = document.getElementById(BOX_ID);
+    if (!box) {
+      box = document.createElement("div");
+      box.id = BOX_ID;
+      var card = document.createElement("div");
+      card.className = "autodemo-nav-card";
+      var label = document.createElement("div");
+      label.className = "autodemo-nav-label";
+      label.textContent = TEXT;
+      var sub = document.createElement("div");
+      sub.className = "autodemo-nav-sub";
+      sub.textContent = "页面内容加载完成后自动继续";
+      card.appendChild(label);
+      card.appendChild(sub);
+      box.appendChild(card);
+      root.appendChild(box);
+    } else {
+      var label = box.querySelector(".autodemo-nav-label");
+      if (label) label.textContent = TEXT;
+    }
+    root.classList.add("__autodemo_nav_loading");
+  }
+
+  window.__autodemoShowNavOverlay = function (nextText) {
+    if (typeof nextText === "string" && nextText.trim()) TEXT = nextText;
+    ensure();
+  };
+  window.__autodemoHideNavOverlay = function () {
+    var root = document.documentElement;
+    if (root) root.classList.remove("__autodemo_nav_loading");
+  };
+
+  ensure();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ensure, { once: true });
+  }
+})();
+""".replace("__TEXT__", json.dumps(text, ensure_ascii=False))
+    context.add_init_script(script)
+
+
 def install_freeze_animations(context, enabled: bool) -> None:
     """F4：关闭 CSS 动画/过渡，透明化 loading mask 与 spinner（防 SPA 切换灰白帧）。"""
     if not enabled:
@@ -270,6 +375,7 @@ def _ready_release_js() -> str:
         "() => {"
         " const mask = document.getElementById('demo-ready-mask');"
         " if (mask) { mask.style.opacity = '0'; setTimeout(() => mask.remove(), 220); }"
+        " if (typeof window.__autodemoHideNavOverlay === 'function') window.__autodemoHideNavOverlay();"
         " document.documentElement.style.removeProperty('background'); }"
     )
 
@@ -312,21 +418,27 @@ def _run_wait(page: Page, step: dict, shot_id: str, step_index: int) -> None:
         ) from exc
 
 
-def _run_ready(page: Page, step: dict, shot_id: str, step_index: int) -> None:
-    """F1：goro 后立即显示深色遮罩，就绪判据满足后淡出；超时保持遮罩不报错。"""
+def _run_ready(page: Page, step: dict, shot_id: str, step_index: int) -> bool:
+    """F1：goto 后保持 document-start 加载遮罩，就绪判据满足后释放；超时保留遮罩。"""
     spec = step["ready"]
     timeout_ms = int(float(spec.get("timeout", 10)) * 1000)
     mask_text = str(spec.get("mask") or "正在载入…")
     try:
-        page.evaluate(_ready_mask_js(mask_text))
+        page.evaluate(
+            "(text) => { if (window.__autodemoShowNavOverlay) window.__autodemoShowNavOverlay(text); }",
+            mask_text,
+        )
         if spec.get("selector"):
-            page.wait_for_selector(spec["selector"], timeout=timeout_ms, polling=100)
+            # Playwright 的 wait_for_selector 不接受 polling；此前误传会令 ready 静默失败，
+            # 导致 document-start 遮罩一直停留。轮询参数只用于 wait_for_function。
+            page.wait_for_selector(spec["selector"], timeout=timeout_ms)
         else:
             page.wait_for_function(spec["fn"], timeout=timeout_ms, polling=100)
         page.evaluate(_ready_release_js())
+        return True
     except Exception:
-        # 宁缺勿造：超时保持遮罩（末帧深色+文案也远好于白屏）
-        return
+        # 宁缺勿造：超时保持遮罩（统一加载卡也远好于无内容纯色段）
+        return False
 
 
 def _ancestor_visibility(page: Page, selector: str) -> dict:
@@ -527,7 +639,15 @@ def _capture_failure(
             pass
 
 
-def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000, shot_id: str = "setup") -> None:
+def run_steps(
+    page: Page,
+    steps: list[dict],
+    base_url: str,
+    timeout: int = 30000,
+    shot_id: str = "setup",
+) -> float | None:
+    """执行镜头步骤；返回镜头内首次 ready 成功的 monotonic 时间戳。"""
+    first_ready_at: float | None = None
     for step_index, step in enumerate(steps, 1):
         action = _action_name(step)
         target = _action_target(action, step)
@@ -542,6 +662,21 @@ def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000
                     timeout=step_timeout,
                     wait_until=step.get("wait_until", "domcontentloaded"),
                 )
+                has_ready_gate = any(
+                    _action_name(later_step) == "ready" for later_step in steps[step_index:]
+                )
+                if not has_ready_gate:
+                    # 无显式 ready 判据的静态卡/简单页：给 load 一个短等待后收遮罩。
+                    try:
+                        page.wait_for_load_state("load", timeout=min(step_timeout, 3000))
+                    except Exception:
+                        pass
+                    try:
+                        page.evaluate(
+                            "() => window.__autodemoHideNavOverlay && window.__autodemoHideNavOverlay()"
+                        )
+                    except Exception:
+                        pass
             elif action == "click":
                 page.click(step["click"], timeout=step_timeout)
             elif action == "fill":
@@ -569,7 +704,9 @@ def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000
                 finally:
                     _set_cursor_hidden(page, False)
             elif action == "ready":
-                _run_ready(page, step, shot_id, step_index)
+                ready_ok = _run_ready(page, step, shot_id, step_index)
+                if ready_ok and first_ready_at is None:
+                    first_ready_at = time.monotonic()
             elif action in {"wait_gone", "wait_function", "wait_text", "wait_enabled"}:
                 _run_wait(page, step, shot_id, step_index)
         except Exception as exc:
@@ -584,6 +721,7 @@ def run_steps(page: Page, steps: list[dict], base_url: str, timeout: int = 30000
                 else ""
             )
             raise error from exc
+    return first_ready_at
 
 
 def _split_continuous_clip(
@@ -761,6 +899,7 @@ def record_shots(
                 install_cursor_highlight(context)
             install_mask_selectors(context, demo.mask_selectors)
             install_page_background(context, demo.page_background)
+            install_nav_overlay(context)
             install_freeze_animations(
                 context,
                 demo.freeze_animations if freeze_animations is None else freeze_animations,
@@ -843,10 +982,21 @@ def record_shots(
                             artifacts[idx - 1].reused = False
                         suffix = "（承接上一镜，连续录制）" if shot.continuation else ""
                         print(f"[录制] {idx}/{len(demo.shots)} {shot.id}{suffix}")
-                        t_start = time.monotonic() - t0
+                        shot_wall_start = time.monotonic()
+                        t_start = shot_wall_start - t0
                         diag_before = _diag_mark(diag)
-                        run_steps(page, shot.steps, demo.base_url, shot_id=shot.id)
-                        bounds.append((idx, t_start))
+                        first_ready_at = run_steps(
+                            page, shot.steps, demo.base_url, shot_id=shot.id
+                        )
+                        gate_seconds = 0.0
+                        if shot.record_after_ready and first_ready_at is not None:
+                            gate_seconds = max(0.0, first_ready_at - shot_wall_start)
+                        effective_start = t_start + gate_seconds
+                        if gate_seconds > 0.05:
+                            print(
+                                f"[录制] {shot.id}: 从首个就绪点开始，裁除加载段 {gate_seconds:.2f}s"
+                            )
+                        bounds.append((idx, effective_start))
                         recorded = artifacts[idx - 1]
                         recorded.findings = check_blank_page(
                             page,
@@ -881,12 +1031,19 @@ def record_shots(
                             failed_shot.id, f"镜头 {failed_shot.id} 录制完成但未生成视频文件"
                         )
                     if len(bounds) == 1:
-                        idx = bounds[0][0]
+                        idx, effective_start = bounds[0]
                         shot = demo.shots[idx - 1]
                         dest = artifacts[idx - 1].path
                         if dest.exists():
                             dest.unlink()
-                        shutil.move(str(raw), str(dest))
+                        if effective_start > 0.05:
+                            try:
+                                total = ffprobe_duration(raw)
+                            except Exception:
+                                total = None
+                            _split_continuous_clip(raw, dest, effective_start, None, total)
+                        else:
+                            shutil.move(str(raw), str(dest))
                         if not dest.exists():
                             raise ShotRecordError(
                                 shot.id, f"镜头 {shot.id} 录制完成但未生成视频文件：{dest}"

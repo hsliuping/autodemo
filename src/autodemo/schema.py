@@ -72,6 +72,12 @@ QUALITY_KEYS = {
     "min_black_duration",
     "freeze_frame_ratio",
     "min_freeze_duration",
+    "uniform_frame_fps",
+    "uniform_frame_width",
+    "uniform_frame_height",
+    "uniform_std_threshold",
+    "uniform_min_duration",
+    "uniform_error_duration",
     "silence_ratio",
     "min_silence_duration",
     "audio_truncation_tolerance",
@@ -191,6 +197,7 @@ class Shot:
     tail: float | None = None       # 覆盖 demo.tail（秒）；None 表示继承全局
     allow_freeze: bool = False      # 图卡/读屏镜头：FREEZE_FRAME 降级为 info
     freeze_animations: bool | None = None  # 覆盖 demo.freeze_animations；None 表示继承全局
+    record_after_ready: bool = False  # 裁剪首个 ready 完成前的导航/加载段，有效成片从就绪点开始
 
 
 @dataclass
@@ -756,6 +763,9 @@ def load_demo(
         freeze_raw = raw.get("freeze_animations")
         if freeze_raw is not None and not isinstance(freeze_raw, bool):
             raise ValueError(f"镜头 {shot_id}.freeze_animations 必须是布尔值 true/false 或省略")
+        record_after_ready = raw.get("record_after_ready", False)
+        if not isinstance(record_after_ready, bool):
+            raise ValueError(f"镜头 {shot_id}.record_after_ready 必须是布尔值 true/false")
 
         shots.append(
             Shot(
@@ -767,6 +777,7 @@ def load_demo(
                 tail=float(tail_raw) if tail_raw is not None else None,
                 allow_freeze=allow_freeze,
                 freeze_animations=freeze_raw,
+                record_after_ready=record_after_ready,
             )
         )
 
@@ -917,6 +928,36 @@ def load_demo(
             quality_raw.get("min_freeze_duration"),
             "demo.quality.min_freeze_duration",
             QualityConfig.min_freeze_duration,
+        ),
+        uniform_frame_fps=_as_positive_int(
+            quality_raw.get("uniform_frame_fps"),
+            "demo.quality.uniform_frame_fps",
+            QualityConfig.uniform_frame_fps,
+        ),
+        uniform_frame_width=_as_positive_int(
+            quality_raw.get("uniform_frame_width"),
+            "demo.quality.uniform_frame_width",
+            QualityConfig.uniform_frame_width,
+        ),
+        uniform_frame_height=_as_positive_int(
+            quality_raw.get("uniform_frame_height"),
+            "demo.quality.uniform_frame_height",
+            QualityConfig.uniform_frame_height,
+        ),
+        uniform_std_threshold=_as_non_negative_number(
+            quality_raw.get("uniform_std_threshold"),
+            "demo.quality.uniform_std_threshold",
+            QualityConfig.uniform_std_threshold,
+        ),
+        uniform_min_duration=_as_non_negative_number(
+            quality_raw.get("uniform_min_duration"),
+            "demo.quality.uniform_min_duration",
+            QualityConfig.uniform_min_duration,
+        ),
+        uniform_error_duration=_as_non_negative_number(
+            quality_raw.get("uniform_error_duration"),
+            "demo.quality.uniform_error_duration",
+            QualityConfig.uniform_error_duration,
         ),
         silence_ratio=_as_unit_ratio(
             quality_raw.get("silence_ratio"),

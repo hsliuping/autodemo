@@ -18,6 +18,7 @@ BLANK_PAGE = "BLANK_PAGE"
 BLACK_FRAME = "BLACK_FRAME"
 FREEZE_FRAME = "FREEZE_FRAME"
 WHITE_SCREEN = "WHITE_SCREEN"
+UNIFORM_FRAME = "UNIFORM_FRAME"
 SILENCE = "SILENCE"
 AUDIO_MISSING = "AUDIO_MISSING"
 AUDIO_TRUNCATED = "AUDIO_TRUNCATED"
@@ -46,6 +47,12 @@ class QualityConfig:
     min_black_duration: float = 0.5
     freeze_frame_ratio: float = 0.5
     min_freeze_duration: float = 2.0
+    uniform_frame_fps: int = 4
+    uniform_frame_width: int = 320
+    uniform_frame_height: int = 180
+    uniform_std_threshold: float = 6.0
+    uniform_min_duration: float = 0.5
+    uniform_error_duration: float = 2.0
     silence_ratio: float = 0.5
     min_silence_duration: float = 1.0
     audio_truncation_tolerance: float = 0.5
@@ -290,6 +297,130 @@ def check_white_screen(
                 run = []
         if len(run) >= min_frames:
             findings.append(_white_run_finding(run, fps, shot_id, ev_dir))
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+    return findings
+
+
+def _uniform_frame_metrics(image) -> tuple[float, tuple[float, float, float]]:
+    """Return top-region grayscale stddev and average RGB for a sampled frame.
+
+    裁掉底部 18%，避免烧录字幕/底部页脚给纯色背景人为增加结构方差，与既有
+    uniform-scan 的口径保持一致。
+    """
+    from PIL import ImageStat
+
+    width, height = image.size
+    top_height = max(1, int(height * 0.82))
+    top = image.crop((0, 0, width, top_height))
+    gray = top.convert("L")
+    stddev = float(ImageStat.Stat(gray).stddev[0])
+    mean = tuple(float(v) for v in ImageStat.Stat(top.convert("RGB")).mean[:3])
+    return stddev, (mean[0], mean[1], mean[2])
+
+
+def _classify_uniform_color(mean: tuple[float, float, float]) -> str:
+    r, g, b = mean
+    if max(r, g, b) < 70:
+        return "dark"
+    if min(r, g, b) > 238:
+        return "white"
+    average = (r + g + b) / 3
+    if b >= r and 205 <= average <= 248:
+        return "bg-bluegray"
+    return f"other-r{r:.0f}-g{g:.0f}-b{b:.0f}"
+
+
+def _uniform_run_finding(
+    run: list[tuple[Path, float, tuple[float, float, float]]],
+    fps: int,
+    shot_id: str,
+    config: QualityConfig,
+    evidence_dir: Path | None,
+) -> dict:
+    first_index = int(run[0][0].stem[1:])
+    last_index = int(run[-1][0].stem[1:])
+    start = (first_index - 1) / fps
+    end = (last_index - 1) / fps + 1 / fps
+    duration = max(0.0, end - start)
+    min_std = min(item[1] for item in run)
+    mean = tuple(round(sum(item[2][i] for item in run) / len(run), 1) for i in range(3))
+    color_kind = _classify_uniform_color(mean)  # type: ignore[arg-type]
+    evidence: list[str] = []
+    middle_frame = run[len(run) // 2][0]
+    if evidence_dir is not None:
+        try:
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            target = evidence_dir / f"{shot_id}.uniform-run.jpg"
+            shutil.copy2(middle_frame, target)
+            evidence = [str(target)]
+        except Exception:
+            evidence = []
+    severity = "error" if duration >= config.uniform_error_duration else "warning"
+    return make_finding(
+        UNIFORM_FRAME,
+        shot_id,
+        (
+            f"连续纯色/低结构段：{start:.2f}s–{end:.2f}s（{duration:.2f}s，"
+            f"分类={color_kind}，平均 RGB={mean}，最小灰度 std={min_std:.2f}）"
+        ),
+        severity=severity,
+        retryable=False,
+        evidence=evidence,
+        suggested_action=(
+            "确认整页导航已配置 ready 判据和加载遮罩，或开启 record_after_ready 裁剪加载段；"
+            "若为合法静态卡，请增加文字/卡片对比或在质检配置中调整阈值"
+        ),
+    )
+
+
+def check_uniform_frame(
+    video,
+    shot_id: str,
+    config: QualityConfig,
+    *,
+    evidence_dir: str | Path | None = None,
+) -> list[dict]:
+    """Detect flat colored gaps such as SPA navigation background #e6ebf4."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return []
+
+    findings: list[dict] = []
+    frames_dir = Path(tempfile.mkdtemp(prefix="autodemo-uniform-"))
+    ev_dir = Path(evidence_dir) if evidence_dir is not None else None
+    fps = max(1, int(config.uniform_frame_fps))
+    width = max(16, int(config.uniform_frame_width))
+    height = max(16, int(config.uniform_frame_height))
+    try:
+        ffmpeg(
+            [
+                "-y",
+                "-i",
+                str(video),
+                "-vf",
+                f"fps={fps},scale={width}:{height}",
+                "-q:v",
+                "2",
+                str(frames_dir / "u%04d.jpg"),
+            ]
+        )
+        run: list[tuple[Path, float, tuple[float, float, float]]] = []
+        for frame in sorted(frames_dir.glob("u*.jpg")):
+            try:
+                image = Image.open(frame).convert("RGB")
+                stddev, mean = _uniform_frame_metrics(image)
+            except Exception:
+                stddev, mean = float("inf"), (0.0, 0.0, 0.0)
+            if stddev < config.uniform_std_threshold:
+                run.append((frame, stddev, mean))
+            else:
+                if run and len(run) / fps >= config.uniform_min_duration:
+                    findings.append(_uniform_run_finding(run, fps, shot_id, config, ev_dir))
+                run = []
+        if run and len(run) / fps >= config.uniform_min_duration:
+            findings.append(_uniform_run_finding(run, fps, shot_id, config, ev_dir))
     finally:
         shutil.rmtree(frames_dir, ignore_errors=True)
     return findings

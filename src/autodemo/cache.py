@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 
 from .schema import Demo, Shot
@@ -34,6 +36,49 @@ def cache_key(payload: dict) -> dict:
     return {"key": _digest(payload), "inputs": payload}
 
 
+def _secret_values() -> list[str]:
+    values: list[str] = []
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if not value or len(value) < 6:
+            continue
+        if name == "AUTODEMO_APP_TOKEN" or any(
+            word in upper for word in ("TOKEN", "PASSWORD", "PASS", "SECRET", "KEY")
+        ):
+            values.append(value)
+    return sorted(set(values), key=len, reverse=True)
+
+
+def _redact_secrets(value, secrets: list[str]):
+    if isinstance(value, dict):
+        return {k: _redact_secrets(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_secrets(v, secrets) for v in value]
+    if isinstance(value, str):
+        redacted = value
+        for secret in secrets:
+            if secret and secret in redacted:
+                redacted = redacted.replace(secret, "***redacted***")
+        return redacted
+    return value
+
+
+def _safe_cache_payload(payload: dict) -> dict:
+    """Remove runtime secrets from cache metadata while retaining change fingerprints."""
+    safe_payload = copy.deepcopy(payload)
+    raw = json.dumps(safe_payload, ensure_ascii=False, default=str)
+    secrets = _secret_values()
+    fingerprints = sorted(
+        hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16]
+        for secret in secrets
+        if secret in raw
+    )
+    safe_payload = _redact_secrets(safe_payload, secrets)
+    if fingerprints:
+        safe_payload["secret_fingerprints"] = fingerprints
+    return safe_payload
+
+
 def artifact_key(
     demo: Demo,
     shot: Shot,
@@ -51,6 +96,7 @@ def artifact_key(
         "steps": shot.steps,
         "fresh_context": shot.fresh_context,
         "continuation": shot.continuation,
+        "record_after_ready": shot.record_after_ready,
     }
     if demo.platform == "web":
         payload["viewport"] = {
@@ -79,7 +125,8 @@ def artifact_key(
     if audio:
         payload["voice"] = demo.voice
         payload["rate"] = demo.rate
-    return {"key": _digest(payload), "inputs": payload}
+    safe_payload = _safe_cache_payload(payload)
+    return {"key": _digest(safe_payload), "inputs": safe_payload}
 
 
 def meta_path(artifact: str | Path) -> Path:
