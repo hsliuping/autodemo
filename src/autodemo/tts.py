@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from pathlib import Path
 
 import edge_tts
+
+# 4 位及以上连续数字按字符逐字念（股票代码等金融编号读成「六零零零零一」而非「六十万」）
+_DIGIT_RUN_RE = re.compile(r"\d{4,}")
+
+
+def split_digit_runs(text: str) -> str:
+    """TTS 专用读法：长数字串拆成逐字念；只影响配音，不影响 SRT 字幕。"""
+    return _DIGIT_RUN_RE.sub(lambda m: " ".join(m.group(0)), text)
 
 
 def synth(
@@ -16,7 +25,7 @@ def synth(
     out_path: str | Path,
     retries: int = 3,
 ) -> None:
-    text = text.strip()
+    text = split_digit_runs(text.strip())
     if not text:
         raise ValueError("旁白文本为空")
 
