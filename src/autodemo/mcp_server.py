@@ -24,6 +24,7 @@ except ImportError as exc:  # pragma: no cover - environment without optional de
 
 from .bundle import DEFAULT_VERSION, distribute_packages as _distribute_packages
 from .cli import _failed_shot_ids, main as cli_main
+from .knowledge import DEFAULT_TOPIC, get_guide as _get_guide, list_topics as _list_topics
 from .reporting import SUGGESTED_ACTIONS
 from .schema import SUPPORTED_ACTIONS, load_demo
 
@@ -33,6 +34,7 @@ mcp = FastMCP(
         "autodemo 演示视频质检与构建工具集。"
         "固定闭环：validate_demo → run_shot/get_run_report → get_failure_evidence 或 "
         "diagnose_quality_findings → 修改 YAML → run_build/rerun_failed_shots。"
+        "写或改 YAML 前先调用 get_knowledge 读取分镜设计与连续性知识包。"
         "所有产出均为 JSON；失败时先读证据再提补丁。"
     ),
 )
@@ -122,6 +124,27 @@ def _evidence_files(root: Path, *, max_bytes: int = 20000) -> list[dict]:
                 pass
         files.append(item)
     return files
+
+
+@mcp.tool(name="get_knowledge")
+def get_knowledge(topic: str = DEFAULT_TOPIC) -> dict:
+    """读取产品内置知识包（分镜设计：拆镜 vs 一镜到底、连续性规则与常见反例）。
+
+    写或修改 demo.yaml 前先读一次；topic="list" 列出全部主题。
+    """
+    if topic in ("", "list"):
+        return {"status": "ok", "topics": _list_topics()}
+    try:
+        guide = _get_guide(topic)
+    except Exception as exc:
+        return {
+            "error": {
+                "code": _error_code(exc),
+                "message": str(exc),
+                "type": type(exc).__name__,
+            }
+        }
+    return {"status": "ok", **guide}
 
 
 @mcp.tool(name="validate_demo")

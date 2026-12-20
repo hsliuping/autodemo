@@ -1,0 +1,67 @@
+"""知识包测试：内容可读、CLI/MCP 暴露、wheel 打包数据。"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import unittest
+
+from autodemo import cli, knowledge, mcp_server
+
+
+class KnowledgePackTests(unittest.TestCase):
+    def test_topics_and_guide(self) -> None:
+        topics = knowledge.list_topics()
+        self.assertTrue(topics)
+        self.assertEqual(topics[0]["id"], knowledge.DEFAULT_TOPIC)
+        guide = knowledge.get_guide()
+        self.assertIn("拆镜", guide["content"])
+        self.assertIn("continuation", guide["content"])
+        self.assertIn("知识", guide["content"])
+        with self.assertRaises(ValueError):
+            knowledge.get_guide("no-such-topic")
+
+    def test_cli_knowledge_json(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["knowledge", "shot-design", "--json"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["topic"], "shot-design")
+        self.assertIn("一镜到底", payload["content"])
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["knowledge", "--json"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["topics"][0]["id"], "shot-design")
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["knowledge", "no-such", "--json"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "failed")
+        self.assertIn("未知知识主题", payload["error"]["message"])
+
+    def test_mcp_get_knowledge(self) -> None:
+        result = mcp_server.get_knowledge()
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("拆镜", result["content"])
+        listed = mcp_server.get_knowledge("list")
+        self.assertIn("shot-design", {item["id"] for item in listed["topics"]})
+        missing = mcp_server.get_knowledge("no-such")
+        self.assertEqual(missing["error"]["code"], "VALIDATION")
+
+    def test_packaged_in_wheel(self) -> None:
+        import pathlib
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        packaged = pathlib.Path(knowledge.__file__).parent / "knowledge" / "shot-design.md"
+        self.assertTrue(packaged.is_file())
+        pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("[tool.setuptools.package-data]", pyproject)
+        self.assertIn("knowledge/*.md", pyproject)
+
+
+if __name__ == "__main__":
+    unittest.main()

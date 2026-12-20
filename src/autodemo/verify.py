@@ -180,7 +180,10 @@ def _check_structure(demo: Demo) -> list[dict]:
                 f"镜头显式等待总和 {total_wait:.0f}s 超过 {MAX_WAIT_BUDGET:g}s，检查 target 预算",
                 severity="warning",
                 retryable=False,
-                suggested_action="压缩等待步骤或为对应镜头配置 tail/hold",
+                suggested_action=(
+                    "压缩等待步骤或为对应镜头配置 tail/hold；"
+                    "拆镜/长镜头判断见 autodemo knowledge shot-design"
+                ),
             )
         )
     if demo.shots and demo.shots[-1].continuation:

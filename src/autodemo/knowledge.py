@@ -1,0 +1,51 @@
+"""产品内置知识包：把演示设计经验固化为可查询、可随包分发的知识。
+
+分镜设计、连续性等「上层决策」由写 YAML 的 Agent/人做出；这里把踩过的坑
+沉淀为知识文档，通过 CLI `autodemo knowledge` 与 MCP `get_knowledge` 暴露，
+避免换一个 Agent 就重新踩一遍。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+KNOWLEDGE_DIR = Path(__file__).with_name("knowledge")
+DEFAULT_TOPIC = "shot-design"
+TOPICS: dict[str, dict] = {
+    DEFAULT_TOPIC: {
+        "id": DEFAULT_TOPIC,
+        "title": "分镜设计：拆镜 vs 一镜到底",
+        "summary": "演示镜头如何拆分/合并、连续性规则与常见反例。",
+        "file": "shot-design.md",
+    },
+}
+_HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
+
+
+def list_topics() -> list[dict]:
+    """列出可用知识主题（按注册顺序）。"""
+    return [dict(item) for item in TOPICS.values()]
+
+
+def get_guide(topic: str = DEFAULT_TOPIC) -> dict:
+    """读取知识包；未知主题抛 ValueError（CLI 退出码 2）。"""
+    key = (topic or DEFAULT_TOPIC).strip()
+    meta = TOPICS.get(key)
+    if meta is None:
+        raise ValueError(
+            f"未知知识主题：{topic}；可用主题：{', '.join(TOPICS)}"
+        )
+    path = KNOWLEDGE_DIR / meta["file"]
+    content = path.read_text(encoding="utf-8")
+    title = meta["title"]
+    match = _HEADING_RE.search(content)
+    if match:
+        title = match.group(1).strip()
+    return {
+        "topic": key,
+        "title": title,
+        "summary": meta["summary"],
+        "path": str(path),
+        "content": content,
+    }

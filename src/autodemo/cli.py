@@ -22,6 +22,7 @@ from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, read_meta, write_meta
 from .cards import DEFAULT_CARDS_PORT, lint_cards, serve_cards
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
+from .knowledge import get_guide, list_topics
 from .preflight import require_preflight, run_preflight
 from .qc import check_subtitles, check_video_quality, check_white_screen, make_finding
 from .reporting import classify_error, write_failure_context, write_report
@@ -1077,6 +1078,27 @@ def _verify(args) -> dict:
     return result
 
 
+def _knowledge(args) -> dict:
+    """知识包：列出主题或输出指定主题全文（如分镜设计指南）。"""
+    if args.topic in (None, "", "list"):
+        topics = [
+            {"id": item["id"], "title": item["title"], "summary": item["summary"]}
+            for item in list_topics()
+        ]
+        if not getattr(args, "json", False):
+            for item in topics:
+                print(f"[知识] {item['id']}：{item['title']} —— {item['summary']}")
+        result = {"status": "ok", "topics": topics}
+        result["exit_code"] = 0
+        return result
+    guide = get_guide(args.topic)
+    if not getattr(args, "json", False):
+        print(guide["content"])
+    result = {"status": "ok", **guide}
+    result["exit_code"] = 0
+    return result
+
+
 def _cards(args) -> dict:
     """F9：图卡素材 lint / 静态服务。"""
     if args.action == "lint":
@@ -1145,6 +1167,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
     p.add_argument("--srt", default=None, help="待核对的 SRT 路径（省略时只做占位符与结构校验）")
     p.set_defaults(func=_verify)
+
+    p = sub.add_parser("knowledge", parents=[common], help="知识包：查看分镜设计等演示经验")
+    p.add_argument("topic", nargs="?", default=None, help="主题 id（省略或 list 列出全部主题）")
+    p.set_defaults(func=_knowledge)
 
     p = sub.add_parser("cards", parents=[common], help="图卡素材：静态服务或 lint")
     p.add_argument("action", choices=["serve", "lint"], help="serve 启动静态服务；lint 检查素材完整性")

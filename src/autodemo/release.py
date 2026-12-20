@@ -30,6 +30,7 @@ DEFAULT_DOC_PATTERNS = (
     "docs/**/*.md",
     "skills/**/*.md",
     "extension/README.md",
+    "src/autodemo/knowledge/*.md",
 )
 _RESERVED_PATHS = {
     "VERSION",

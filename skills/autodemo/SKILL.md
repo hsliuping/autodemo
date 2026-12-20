@@ -33,6 +33,21 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - CLI 兜底：任何子命令都支持 `--json`，输出统一报告结构；
   退出码 `0` 成功、`1` 执行失败、`2` 校验错误（YAML / 参数问题）。
 
+## 写 YAML 之前：先读知识包（分镜设计）
+
+镜头拆分/合并、连续性判断属于编辑决策，由 Agent/人做出；产品把踩过的坑沉淀为
+随包分发的知识包，写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
+
+- MCP：`get_knowledge(topic="shot-design")`（`topic="list"` 列出全部主题）
+- CLI：`autodemo knowledge shot-design`（`autodemo knowledge` 列出主题）
+
+速记规则（详见知识包）：
+
+- 默认按「一镜一个主信息点」拆镜；单镜预计 >25s、步骤 >8 或显式等待 >15s 先考虑拆镜。
+- 一镜到底只用于连续操作本身就是卖点的场景，且时长 ≤25s。
+- 同一页面拆多镜：第 2 镜起 `continuation: true`（仅 web、非首镜、不与 `fresh_context` 互斥）；末镜不要挂 continuation。
+- `verify` 的 `STRUCTURE_WARN`（等待预算、末镜 continuation）是结构体检信号，按知识包调整分镜，不要只靠加等待硬撑。
+
 ## 固定流程
 
 1. **校验**：`validate_demo`（CLI：`autodemo check` 只查依赖）。
@@ -65,6 +80,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 
 | MCP 工具 | CLI 等价 | 作用 |
 | --- | --- | --- |
+| `get_knowledge` | `autodemo knowledge [topic]` | 读取分镜设计与连续性知识包 |
 | `validate_demo` | 无（`autodemo check` 仅查依赖） | 校验 YAML、返回镜头与 quality 阈值 |
 | `list_shots` | 无 | 列出镜头 id、旁白、动作 |
 | `run_shot` | `record --only` + `voice --only` / `build --only` | 单镜执行与质检 |
