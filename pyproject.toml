@@ -45,4 +45,4 @@ autodemo-mcp = "autodemo.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-autodemo = ["knowledge/*.md"]
+autodemo = ["knowledge/*.md", "studio.html"]

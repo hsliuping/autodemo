@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>autodemo 审片台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --bg:#0b1020; --panel:#141b33; --panel2:#1a2240; --line:#26304f;
+  --text:#e6ebf5; --muted:#93a0c0; --accent:#5b8cff;
+  --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --info:#7c8db5;
+  --radius:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.hidden{display:none!important}
+
+header#topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:16px;padding:12px 24px;background:rgba(11,16,32,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.brand{font-weight:700;font-size:16px;letter-spacing:.3px}
+.brand span{color:var(--accent);font-weight:600}
+.crumbs{flex:1;min-width:0;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumbs a{color:var(--muted)}
+.crumbs b{color:var(--text);font-weight:600}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:13px;color:var(--text)}
+.btn:hover{border-color:var(--accent);color:#fff}
+.btn.ghost{background:transparent}
+main{max-width:1280px;margin:0 auto;padding:24px}
+
+/* 系列总览 */
+.stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 16px;min-width:96px}
+.stat .num{font-size:20px;font-weight:700}
+.stat .lbl{font-size:12px;color:var(--muted)}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--muted)}
+.chip.active{border-color:var(--accent);color:#fff;background:rgba(91,140,255,.18)}
+input.search{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 14px;color:var(--text);outline:none}
+input.search:focus{border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.ep{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;cursor:pointer;transition:border-color .15s,transform .15s}
+.ep:hover{border-color:var(--accent);transform:translateY(-1px)}
+.ep h3{margin:0 0 8px;font-size:15px;display:flex;align-items:center;gap:8px;word-break:break-all}
+.ep .meta{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:10px}
+.ep .findings{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 9px;font-size:12px;border:1px solid transparent;white-space:nowrap}
+.pill.ok{color:var(--ok);background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.35)}
+.pill.failed{color:var(--err);background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.4)}
+.pill.unbuilt{color:var(--muted);background:rgba(147,160,192,.1);border-color:rgba(147,160,192,.3)}
+.pill.not_built{color:var(--muted);background:rgba(147,160,192,.1);border-color:rgba(147,160,192,.3)}
+.pill.error{color:var(--err);background:rgba(239,68,68,.12)}
+.pill.warning{color:var(--warn);background:rgba(245,158,11,.12)}
+.pill.info{color:var(--info);background:rgba(124,141,181,.14)}
+
+/* 单集详情 */
+.section{margin-top:22px}
+.section h2{font-size:14px;margin:0 0 10px;color:var(--muted);font-weight:600;text-transform:none;letter-spacing:.3px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.ep-head{display:flex;flex-direction:column;gap:8px}
+.ep-head h1{margin:0;font-size:20px;word-break:break-all}
+.ep-head .meta{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.ep-head .meta code{color:var(--text)}
+.main-video video{width:100%;max-height:62vh;background:#000;border-radius:10px;display:block}
+.empty{color:var(--muted);padding:16px;text-align:center}
+.findings-list{display:flex;flex-direction:column;gap:8px;max-height:340px;overflow:auto}
+.finding{display:grid;grid-template-columns:auto 1fr;gap:10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.finding .code{font-family:Consolas,monospace;font-size:12px;color:var(--muted)}
+.finding .msg{word-break:break-word}
+.finding .act{color:var(--muted);font-size:12px;margin-top:2px}
+.finding .ev{margin-top:4px;font-size:12px}
+.shots-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.shot{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;cursor:pointer;transition:border-color .15s}
+.shot:hover{border-color:var(--accent)}
+.shot .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.shot .idx{display:inline-flex;width:24px;height:24px;align-items:center;justify-content:center;border-radius:6px;background:var(--panel2);font-size:12px;color:var(--muted)}
+.shot .sid{font-weight:600;font-size:13px;word-break:break-all}
+.shot .narration{color:var(--text);font-size:13px;min-height:38px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.shot .dur{display:flex;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:8px}
+.shot .dur span{background:var(--panel2);border-radius:6px;padding:2px 7px}
+.shot .flags{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+
+/* 抽屉 */
+#backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30}
+#drawer{position:fixed;top:0;right:0;height:100vh;width:min(760px,94vw);background:var(--bg);border-left:1px solid var(--line);z-index:40;display:flex;flex-direction:column;box-shadow:-12px 0 40px rgba(0,0,0,.45)}
+.drawer-head{display:flex;gap:10px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line)}
+.drawer-head h3{margin:0;font-size:15px;flex:1;word-break:break-all}
+.drawer-body{flex:1;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.drawer-body video,.drawer-body audio{width:100%;border-radius:10px;background:#000}
+.drawer-body video{max-height:46vh}
+.block-label{font-size:12px;color:var(--muted);margin-bottom:4px}
+.narr{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap}
+ol.actions-plain{margin:0;padding-left:20px;color:var(--text)}
+ol.actions-plain li{margin:2px 0;word-break:break-word}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.kv div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px}
+.kv b{display:block;color:var(--muted);font-weight:500}
+.ev-list{display:flex;flex-direction:column;gap:8px}
+.ev-item{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.ev-item .lbl{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);word-break:break-all}
+.ev-item img{max-width:100%;max-height:240px;border-radius:6px;margin-top:6px;cursor:zoom-in;display:block}
+.ev-item pre{background:#0a0f1e;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:240px;overflow:auto;font-size:12px;margin:6px 0 0;white-space:pre-wrap;word-break:break-word}
+.cmd{display:flex;gap:8px;align-items:center;background:var(--panel);border:1px dashed var(--line);border-radius:8px;padding:8px 10px;font-family:Consolas,monospace;font-size:12px;word-break:break-all}
+.cmd code{flex:1}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--accent);border-radius:8px;padding:8px 14px;z-index:60;font-size:13px}
+</style>
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">autodemo <span>审片台</span></div>
+  <div class="crumbs" id="crumbs"></div>
+  <button class="btn" id="refreshBtn" title="重新扫描磁盘产物">刷新</button>
+</header>
+<main id="app"><div class="empty">加载中…</div></main>
+<div id="backdrop" class="hidden"></div>
+<aside id="drawer" class="hidden"></aside>
+<script>
+"use strict";
+const state = { catalog: null, episode: null, filter: "all", query: "", fFilter: "all", drawerShot: null };
+
+const STATUS_LABEL = { ok: "通过", failed: "失败", unbuilt: "未构建", not_built: "未构建" };
+const SEV_LABEL = { error: "错误", warning: "警告", info: "提示" };
+
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmtDur(sec) {
+  const n = Number(sec || 0);
+  if (!n) return "-";
+  const m = Math.floor(n / 60);
+  const s = n - m * 60;
+  return m > 0 ? `${m}分${s.toFixed(0)}秒` : `${s.toFixed(1)}秒`;
+}
+function mediaUrl(p) { return "/media?path=" + encodeURIComponent(p || ""); }
+function statusPill(status) {
+  const cls = status === "ok" ? "ok" : status === "failed" ? "failed" : "unbuilt";
+  return `<span class="pill ${cls}">${STATUS_LABEL[status] || esc(status)}</span>`;
+}
+function sevPill(sev, count) {
+  return `<span class="pill ${esc(sev)}">${SEV_LABEL[sev] || esc(sev)} ${count}</span>`;
+}
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast"; el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1600);
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast("已复制命令"); }
+  catch { window.prompt("复制命令：", text); }
+}
+
+async function api(path) {
+  const res = await fetch(path, { cache: "no-store" });
+  const data = await res.json();
+  if (!res.ok || data.status === "failed") throw new Error((data.error && data.error.message) || "请求失败");
+  return data;
+}
+
+async function loadCatalog() {
+  state.catalog = await api("/api/catalog");
+  render();
+}
+async function loadEpisode(id) {
+  state.episode = await api("/api/episode?id=" + encodeURIComponent(id));
+  state.fFilter = "all";
+  render();
+}
+function route() {
+  const hash = location.hash || "#/";
+  if (hash.startsWith("#/ep/")) {
+    const id = decodeURIComponent(hash.slice(5));
+    state.episode = null;
+    render();
+    loadEpisode(id).catch((err) => { document.getElementById("app").innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`; });
+  } else {
+    state.episode = null;
+    loadCatalog().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`; });
+  }
+}
+
+/* ---------- 系列总览 ---------- */
+function renderSeries() {
+  const cat = state.catalog;
+  const eps = cat.episodes || [];
+  const total = eps.length;
+  const okN = eps.filter((e) => e.status === "ok").length;
+  const failN = eps.filter((e) => e.status === "failed").length;
+  const unbuiltN = eps.filter((e) => e.status === "unbuilt").length;
+  const warnN = eps.filter((e) => e.findings && (e.findings.warning || 0) > 0).length;
+
+  document.getElementById("crumbs").innerHTML = `<b>系列总览</b> · ${esc(cat.root)}`;
+  const filters = [
+    ["all", `全部 ${total}`], ["ok", `通过 ${okN}`], ["failed", `失败 ${failN}`],
+    ["unbuilt", `未构建 ${unbuiltN}`], ["warn", `有告警 ${warnN}`],
+  ];
+  let list = eps;
+  if (state.filter === "ok") list = eps.filter((e) => e.status === "ok");
+  else if (state.filter === "failed") list = eps.filter((e) => e.status === "failed");
+  else if (state.filter === "unbuilt") list = eps.filter((e) => e.status === "unbuilt");
+  else if (state.filter === "warn") list = eps.filter((e) => e.findings && (e.findings.warning || 0) > 0);
+  const q = state.query.trim().toLowerCase();
+  if (q) list = list.filter((e) => e.id.toLowerCase().includes(q) || (e.yaml_name || "").toLowerCase().includes(q));
+
+  const cards = list.length ? list.map((e) => {
+    const f = e.findings || {};
+    const pills = Object.keys(f).filter((k) => f[k]).map((k) => sevPill(k, f[k])).join("");
+    return `<div class="ep" data-ep="${esc(e.id)}">
+      <h3>${esc(e.id)} ${statusPill(e.status)}</h3>
+      ${e.yaml_name ? `<div style="color:var(--muted);font-size:12px">${esc(e.yaml_name)}</div>` : ""}
+      <div class="meta">
+        <span>时长 ${fmtDur(e.duration)}</span>
+        <span>镜头 ${e.shot_count}</span>
+        ${e.built_at ? `<span>构建 ${esc(e.built_at)}</span>` : "<span>尚未构建</span>"}
+        ${e.platform ? `<span>${esc(e.platform)}</span>` : ""}
+      </div>
+      ${pills ? `<div class="findings">${pills}</div>` : ""}
+    </div>`;
+  }).join("") : `<div class="panel empty" style="grid-column:1/-1">没有匹配的演示集${eps.length ? "" : "（根目录下未发现 demo.yaml 构建产物）"}</div>`;
+
+  document.getElementById("app").innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="num">${total}</div><div class="lbl">演示集</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">${okN}</div><div class="lbl">通过</div></div>
+      <div class="stat"><div class="num" style="color:var(--err)">${failN}</div><div class="lbl">失败</div></div>
+      <div class="stat"><div class="num" style="color:var(--muted)">${unbuiltN}</div><div class="lbl">未构建</div></div>
+      <div class="stat"><div class="num" style="color:var(--warn)">${warnN}</div><div class="lbl">有告警</div></div>
+    </div>
+    <div class="toolbar">
+      <div class="chips">${filters.map(([k, label]) => `<button class="chip ${state.filter === k ? "active" : ""}" data-filter="${k}">${label}</button>`).join("")}</div>
+      <input class="search" id="searchInput" placeholder="搜索演示集名称 / 文件名…" value="${esc(state.query)}">
+    </div>
+    <div class="grid">${cards}</div>`;
+
+  document.querySelectorAll("[data-filter]").forEach((el) => {
+    el.onclick = () => { state.filter = el.dataset.filter; renderSeries(); };
+  });
+  const search = document.getElementById("searchInput");
+  search.oninput = () => { state.query = search.value; renderSeries(); const s = document.getElementById("searchInput"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); };
+  document.querySelectorAll("[data-ep]").forEach((el) => {
+    el.onclick = () => { location.hash = "#/ep/" + encodeURIComponent(el.dataset.ep); };
+  });
+}
+
+/* ---------- 单集详情 ---------- */
+function evidenceFor(shotId) {
+  return (state.episode.evidence || []).filter((ev) => ev.label.startsWith(shotId + "/"));
+}
+
+function renderEpisode() {
+  const ep = state.episode;
+  if (!ep) { document.getElementById("app").innerHTML = `<div class="panel empty">加载中…</div>`; return; }
+  document.getElementById("crumbs").innerHTML = `<a href="#/">系列总览</a> / <b>${esc(ep.id)}</b> ${statusPill(ep.status)}`;
+
+  const findings = ep.findings || [];
+  const counts = { all: findings.length, error: 0, warning: 0, info: 0 };
+  findings.forEach((f) => { counts[f.severity] = (counts[f.severity] || 0) + 1; });
+  const shown = state.fFilter === "all" ? findings : findings.filter((f) => f.severity === state.fFilter);
+
+  const videoBlock = ep.output && ep.status !== "unbuilt"
+    ? `<video controls preload="metadata" src="${esc(mediaUrl(ep.output))}"></video>`
+    : `<div class="empty">${ep.status === "unbuilt" ? "该集尚未构建，暂无成片；先运行 autodemo build。" : "成片文件不存在：可能已被清理。"}</div>`;
+
+  const findingRows = shown.length ? shown.map((f) => `
+    <div class="finding">
+      <div>${sevPill(f.severity, "")}</div>
+      <div>
+        <span class="code">${esc(f.code)}</span> ${f.shot_id ? `· 镜头 <a href="#/ep/${encodeURIComponent(ep.id)}" data-open-shot="${esc(f.shot_id)}">${esc(f.shot_id)}</a>` : ""}
+        <div class="msg">${esc(f.message)}</div>
+        ${f.suggested_action ? `<div class="act">建议：${esc(f.suggested_action)}</div>` : ""}
+        ${(f.evidence || []).length ? `<div class="ev">${f.evidence.map((p) => `<a href="${esc(mediaUrl(p))}" target="_blank" rel="noopener">${esc(p.split(/[\\/]/).pop())}</a>`).join(" · ")}</div>` : ""}
+      </div>
+    </div>`).join("") : `<div class="empty">当前筛选下没有发现项</div>`;
+
+  const shotsHtml = (ep.shots || []).map((s) => {
+    const sf = findings.filter((f) => f.shot_id === s.id);
+    const pills = {};
+    sf.forEach((f) => { pills[f.severity] = (pills[f.severity] || 0) + 1; });
+    const dur = [];
+    if (s.audio_duration != null) dur.push(`旁白 ${Number(s.audio_duration).toFixed(1)}s`);
+    if (s.target_duration != null) dur.push(`目标 ${Number(s.target_duration).toFixed(1)}s`);
+    if (s.video_duration != null) dur.push(`画面 ${Number(s.video_duration).toFixed(1)}s`);
+    if (s.cut_seconds) dur.push(`裁剪 ${Number(s.cut_seconds).toFixed(1)}s`);
+    if (s.pad_seconds) dur.push(`补齐 ${Number(s.pad_seconds).toFixed(1)}s`);
+    return `<div class="shot" data-shot="${esc(s.id)}">
+      <div class="top"><span class="idx">${esc(s.index != null ? s.index : "?")}</span><span class="sid">${esc(s.id)}</span>${statusPill(s.status)}</div>
+      <div class="narration">${esc(s.narration) || "（无旁白）"}</div>
+      <div class="dur">${dur.map((d) => `<span>${esc(d)}</span>`).join("")}</div>
+      ${Object.keys(pills).length ? `<div class="flags">${Object.keys(pills).map((k) => sevPill(k, pills[k])).join("")}</div>` : ""}
+    </div>`;
+  }).join("") || `<div class="panel empty" style="grid-column:1/-1">没有镜头数据</div>`;
+
+  document.getElementById("app").innerHTML = `
+    <div class="panel ep-head">
+      <h1>${esc(ep.id)} ${statusPill(ep.status)}</h1>
+      <div class="meta">
+        <span>时长 <code>${fmtDur(ep.duration)}</code></span>
+        <span>镜头 <code>${ep.shot_count}</code></span>
+        ${ep.built_at ? `<span>构建 <code>${esc(ep.built_at)}</code></span>` : ""}
+        ${ep.report_path ? `<span>报告 <a href="${esc(mediaUrl(ep.report_path))}" target="_blank" rel="noopener">report.json</a></span>` : ""}
+        ${ep.srt ? `<span>字幕 <a href="${esc(mediaUrl(ep.srt))}" target="_blank" rel="noopener">SRT</a></span>` : ""}
+        ${ep.base_url ? `<span>站点 <code>${esc(ep.base_url)}</code></span>` : ""}
+      </div>
+    </div>
+    <div class="section"><h2>成片</h2><div class="panel main-video">${videoBlock}</div></div>
+    <div class="section">
+      <h2>质检发现（${findings.length}）</h2>
+      <div class="panel">
+        <div class="chips" style="margin-bottom:10px">
+          ${[["all", "全部 " + counts.all], ["error", "错误 " + (counts.error || 0)], ["warning", "警告 " + (counts.warning || 0)], ["info", "提示 " + (counts.info || 0)]].map(([k, label]) => `<button class="chip ${state.fFilter === k ? "active" : ""}" data-ffilter="${k}">${label}</button>`).join("")}
+        </div>
+        <div class="findings-list">${findingRows}</div>
+      </div>
+    </div>
+    <div class="section"><h2>镜头看板（${(ep.shots || []).length}）</h2><div class="shots-grid">${shotsHtml}</div></div>`;
+
+  document.querySelectorAll("[data-ffilter]").forEach((el) => { el.onclick = () => { state.fFilter = el.dataset.ffilter; renderEpisode(); }; });
+  document.querySelectorAll("[data-shot]").forEach((el) => { el.onclick = () => openDrawer(el.dataset.shot); });
+  document.querySelectorAll("[data-open-shot]").forEach((el) => {
+    el.onclick = (e) => { e.preventDefault(); openDrawer(el.dataset.openShot); };
+  });
+}
+
+function renderDrawer() {
+  const drawer = document.getElementById("drawer");
+  const ep = state.episode;
+  const sid = state.drawerShot;
+  const shot = ep && ep.shots.find((s) => s.id === sid);
+  if (!shot) { drawer.classList.add("hidden"); document.getElementById("backdrop").classList.add("hidden"); return; }
+  const findings = (ep.findings || []).filter((f) => f.shot_id === sid);
+  const evs = evidenceFor(sid);
+  const rerun = `autodemo build ${ep.yaml_path || "<demo.yaml>"} --only ${sid} --report ${ep.report_path || "<report.json>"}`;
+
+  const evHtml = evs.length ? evs.map((ev) => {
+    const url = mediaUrl(ev.path);
+    if (ev.kind === "screenshot") return `<div class="ev-item"><div class="lbl">${esc(ev.label)} <a href="${esc(url)}" target="_blank" rel="noopener">原图</a></div><img src="${esc(url)}" loading="lazy" onclick="window.open('${esc(url)}','_blank')" alt=""></div>`;
+    if (ev.kind === "log" || ev.kind === "json") return `<div class="ev-item"><div class="lbl">${esc(ev.label)} <a href="${esc(url)}" target="_blank" rel="noopener">打开原文</a> <button class="btn ghost" data-load-ev="${esc(url)}">展开内容</button></div><pre class="hidden" data-ev-pre="${esc(url)}"></pre></div>`;
+    return `<div class="ev-item"><div class="lbl"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(ev.label)}</a></div></div>`;
+  }).join("") : `<div class="empty">无证据文件</div>`;
+
+  const fHtml = findings.length ? findings.map((f) => `<div class="finding"><div>${sevPill(f.severity, "")}</div><div><span class="code">${esc(f.code)}</span><div class="msg">${esc(f.message)}</div>${f.suggested_action ? `<div class="act">建议：${esc(f.suggested_action)}</div>` : ""}</div></div>`).join("") : `<div class="empty">该镜头没有发现项</div>`;
+
+  drawer.innerHTML = `
+    <div class="drawer-head">
+      <h3>${esc(shot.index != null ? shot.index + ". " : "")}${esc(shot.id)} ${statusPill(shot.status)}</h3>
+      <button class="btn" id="closeDrawer">关闭</button>
+    </div>
+    <div class="drawer-body">
+      ${shot.video ? `<div><div class="block-label">镜头画面（${esc(shot.video.split(/[\\/]/).pop())}）</div><video controls preload="metadata" src="${esc(mediaUrl(shot.video))}"></video></div>` : `<div class="empty">没有镜头视频</div>`}
+      ${shot.audio ? `<div><div class="block-label">配音（${esc(shot.audio.split(/[\\/]/).pop())}）</div><audio controls preload="none" src="${esc(mediaUrl(shot.audio))}"></audio></div>` : ""}
+      <div><div class="block-label">旁白</div><div class="narr">${esc(shot.narration) || "（无旁白）"}</div></div>
+      <div><div class="block-label">时长</div><div class="kv">
+        <div><b>旁白</b>${shot.audio_duration != null ? Number(shot.audio_duration).toFixed(2) + "s" : "-"}</div>
+        <div><b>目标</b>${shot.target_duration != null ? Number(shot.target_duration).toFixed(2) + "s" : "-"}</div>
+        <div><b>画面</b>${shot.video_duration != null ? Number(shot.video_duration).toFixed(2) + "s" : "-"}</div>
+        <div><b>裁剪</b>${shot.cut_seconds != null ? Number(shot.cut_seconds).toFixed(2) + "s" : "-"}</div>
+        <div><b>补齐</b>${shot.pad_seconds != null ? Number(shot.pad_seconds).toFixed(2) + "s" : "-"}</div>
+      </div></div>
+      ${(shot.actions || []).length ? `<div><div class="block-label">步骤（${shot.actions.length}）</div><ol class="actions-plain">${shot.actions.map((a) => `<li>${esc(a)}</li>`).join("")}</ol></div>` : ""}
+      <div><div class="block-label">发现项（${findings.length}）</div><div class="findings-list">${fHtml}</div></div>
+      <div><div class="block-label">证据</div><div class="ev-list">${evHtml}</div></div>
+      ${ep.yaml_path ? `<div><div class="block-label">重跑本镜头（复制命令到终端执行）</div><div class="cmd"><code>${esc(rerun)}</code><button class="btn" data-copy="${esc(rerun)}">复制</button></div></div>` : ""}
+    </div>`;
+  drawer.classList.remove("hidden");
+  document.getElementById("backdrop").classList.remove("hidden");
+  document.getElementById("closeDrawer").onclick = closeDrawer;
+  drawer.querySelectorAll("[data-copy]").forEach((el) => { el.onclick = () => copyText(el.dataset.copy); });
+  drawer.querySelectorAll("[data-load-ev]").forEach((el) => {
+    el.onclick = async () => {
+      const url = el.dataset.loadEv;
+      const pre = drawer.querySelector(`[data-ev-pre="${CSS.escape(url)}"]`);
+      if (!pre) return;
+      if (!pre.classList.contains("hidden")) { pre.classList.add("hidden"); el.textContent = "展开内容"; return; }
+      try {
+        const res = await fetch(url); const text = await res.text();
+        pre.textContent = text.length > 20000 ? text.slice(0, 20000) + "\n…（已截断，点「打开原文」看全部）" : text;
+      } catch (err) { pre.textContent = "读取失败：" + err.message; }
+      pre.classList.remove("hidden"); el.textContent = "收起";
+    };
+  });
+  const body = drawer.querySelector(".drawer-body");
+  body.scrollTop = 0;
+}
+function openDrawer(shotId) {
+  state.drawerShot = shotId;
+  renderDrawer();
+}
+function closeDrawer() {
+  state.drawerShot = null;
+  document.getElementById("drawer").classList.add("hidden");
+  document.getElementById("backdrop").classList.add("hidden");
+}
+
+function render() {
+  closeDrawerIfStale();
+  if (state.episode) renderEpisode(); else renderSeries();
+  if (state.episode && state.drawerShot) renderDrawer();
+}
+function closeDrawerIfStale() {
+  // 切集或切换视图时关闭抽屉
+  if (!state.episode && state.drawerShot) { state.drawerShot = null; document.getElementById("drawer").classList.add("hidden"); document.getElementById("backdrop").classList.add("hidden"); }
+}
+
+document.getElementById("refreshBtn").onclick = () => { state.query = ""; state.filter = "all"; route(); };
+document.getElementById("backdrop").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+window.addEventListener("hashchange", () => { state.drawerShot = null; route(); });
+route();
+</script>
+</body>
+</html>

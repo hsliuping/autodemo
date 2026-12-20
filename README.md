@@ -134,6 +134,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo knowledge [topic]` | 产品内置知识包：`shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）、`narration`（开场/功能前说明/三拍叙事/收尾与口播稿写法）、`series`（视频清单/观看顺序/命名规范）、`data-prep`（演示数据准备清单）；`knowledge` 不带参数列出主题，`--json` 返回机器可读内容 |
 | `autodemo cards serve <dir> [--port 8765]` | 拉起图卡素材静态服务（`demo.cards_dir` 配置后 `record`/`build` 会自动拉起并在结束时关闭） |
 | `autodemo cards lint <dir>` | 图卡素材 lint：卡片目录必须含 `styles.css`、HTML 引用的类名需在样式中定义 |
+| `autodemo studio [--root DIR] [--port 8899] [--no-open]` | 本地审片台（只读 Web 界面）：扫描 `--root` 下全部演示集，系列级总览（状态/时长/镜头数/findings 数）→ 单集成片预览 → 镜头看板（镜头画面/配音/旁白/时长/证据）→ 一键复制重跑命令；`--json` 只输出索引 JSON 不启动服务 |
 | `autodemo record <demo.yaml>` | 只录屏（逐镜头 webm；win32 平台为 mp4） |
 | `autodemo voice <demo.yaml>` | 只配音（逐镜头 mp3） |
 | `autodemo compose <demo.yaml>` | 只合成（已有素材 → SRT + 成片；`--burn` 时增加硬字幕版本） |

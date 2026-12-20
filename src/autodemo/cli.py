@@ -21,6 +21,7 @@ from .release import DEFAULT_CHANGELOG, build_release as _build_release
 from .av import ensure_tool, ffprobe_duration, probe_media, resolve_tool
 from .cache import artifact_key, is_reusable, mark_reused, read_meta, write_meta
 from .cards import DEFAULT_CARDS_PORT, lint_cards, serve_cards
+from .studio import DEFAULT_STUDIO_PORT, build_catalog, serve_studio
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
 from .knowledge import get_guide, list_topics
 from .voices import DEFAULT_VOICE, list_voices
@@ -30,7 +31,6 @@ from .reporting import classify_error, write_failure_context, write_report
 from .schema import SUPPORTED_ACTIONS, Demo, load_demo
 from .screen import record_screen
 from .subtitles import build_srt, split_chunks
-from .verify import verify_demo
 
 
 def _parse_only(values: list[str] | None) -> list[str] | None:
@@ -1144,6 +1144,22 @@ def _cards(args) -> dict:
         }
 
 
+def _studio(args) -> dict:
+    """本地审片台：--json 只输出系列索引不启动服务；否则启动只读 Web 界面。"""
+    root = Path(args.root).resolve()
+    if getattr(args, "json", False):
+        catalog = build_catalog(root)
+        result = {"status": "ok", **catalog}
+        result["exit_code"] = 0
+        return result
+    episodes = build_catalog(root)["episodes"]
+    print(f"[审片台] http://127.0.0.1:{args.port}（根目录 {root}，共 {len(episodes)} 集，Ctrl+C 退出）")
+    info = serve_studio(root, port=args.port, open_browser=not args.no_open)
+    result = {"status": "ok", **info}
+    result["exit_code"] = 0
+    return result
+
+
 def _record_screen(args) -> None:
     ensure_tool("ffmpeg", "winget install Gyan.FFmpeg")
     record_screen(Path(args.out), args.seconds, args.size, args.fps, args.monitor)
@@ -1195,6 +1211,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("dir", help="卡片根目录（demo.cards_dir）")
     p.add_argument("--port", type=int, default=DEFAULT_CARDS_PORT, help=f"serve 端口，默认 {DEFAULT_CARDS_PORT}")
     p.set_defaults(func=_cards)
+
+    p = sub.add_parser("studio", parents=[common], help="审片台：本地只读 Web 界面，汇总系列构建产物审片")
+    p.add_argument("--root", default=".", help="扫描根目录，默认当前目录")
+    p.add_argument("--port", type=int, default=DEFAULT_STUDIO_PORT, help=f"服务端口，默认 {DEFAULT_STUDIO_PORT}")
+    p.add_argument("--no-open", action="store_true", help="启动服务后不自动打开浏览器")
+    p.set_defaults(func=_studio)
 
     p = sub.add_parser("record", parents=[common], help="只录屏（逐镜头 webm；win32 平台为 mp4）")
     p.add_argument("demo", help="demo.yaml 路径")

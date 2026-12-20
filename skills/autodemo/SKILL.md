@@ -78,6 +78,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
    - 批量构建多个 demo：`run_build_all`（CLI：`autodemo build-all ... --continue-on-error --json`）。
 7. **审片**：读最终报告 `report.json` 的 `output`、`srt`、`burned`、`media`、`findings`；
    `findings` 清空或仅剩预期项，且 `media.duration`、音视频流存在，才算验收通过。
+   人工审片可用审片台 `autodemo studio --root <仓库根> --no-open`（本地只读 Web 界面：系列总览 → 单集成片 → 镜头看板/证据/重跑命令；`--json` 只输出索引 JSON），在浏览器打开提示的 `http://127.0.0.1:8899`。
    需要交付视频之外产物时跑 `export_artifacts`（CLI：`autodemo export ...`），读 `manifest.json`
    的 `chapters` / `shots` / `findings` 与各产物路径。
    需要把全部交付物打包成分发件时跑 `package_deliverables`（或 `export_artifacts` 前用
