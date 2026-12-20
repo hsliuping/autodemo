@@ -90,6 +90,41 @@ class VerifyTests(unittest.TestCase):
             codes = {finding["code"] for finding in result["findings"]}
             self.assertIn("STRUCTURE_WARN", codes)
 
+    def test_context_variables_resolve_placeholders(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            demo_path = _write(
+                root,
+                "demo.yaml",
+                DEMO_YAML.replace("第一镜旁白。", '"{{ cards_base_url }}"'),
+            )
+            ctx = _write(
+                root,
+                "demo-context.json",
+                json.dumps({"variables": {"cards_base_url": "http://127.0.0.1:9999"}}),
+            )
+            result = verify.verify_file(demo_path, context=ctx)
+            codes = {finding["code"] for finding in result["findings"]}
+            self.assertNotIn("PLACEHOLDER_UNRESOLVED", codes)
+
+    def test_wait_budget_scales_with_shots(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            extra = "".join(
+                f"  - id: s{i}\n    narration: 旁白{i}。\n    steps:\n      - wait: 20\n"
+                for i in range(4)
+            )
+            demo_path = _write(root, "demo.yaml", DEMO_YAML + extra)
+            result = verify_demo(load_demo(demo_path), yaml_path=demo_path)
+            codes = {finding["code"] for finding in result["findings"]}
+            # 5 镜 × 20s = 100s，预算 = max(60, 25×5) = 125s，不应误报
+            self.assertNotIn("STRUCTURE_WARN", codes)
+
+            tiny = _write(root, "tiny.yaml", DEMO_YAML.replace("wait: 0.1", "wait: 70"))
+            result = verify_demo(load_demo(tiny), yaml_path=tiny)
+            codes = {finding["code"] for finding in result["findings"]}
+            self.assertIn("STRUCTURE_WARN", codes)
+
 
 class CardsTests(unittest.TestCase):
     def test_lint_requires_styles_css(self) -> None:

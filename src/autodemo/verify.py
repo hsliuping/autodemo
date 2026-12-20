@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import yaml
 from pathlib import Path
 
 from .qc import make_finding
@@ -13,7 +15,8 @@ from .subtitles import split_chunks
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 SRT_CUE_RE = re.compile(r"(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*\n(.+)")
-MAX_WAIT_BUDGET = 60.0  # 显式等待总和超过该秒数给出预算提示
+MAX_WAIT_BUDGET = 60.0  # 整片显式等待总和的基础预算（秒）
+WAIT_BUDGET_PER_SHOT = 25.0  # 镜头数较多时按每镜预算递增，避免长片误报
 
 
 def _norm(text: str) -> str:
@@ -114,12 +117,52 @@ def _check_subtitles(demo: Demo, srt_path: Path) -> list[dict]:
     return findings
 
 
-def _placeholder_findings(yaml_path: Path) -> list[dict]:
-    """列出 YAML 中未解析的 {{...}} 占位符。"""
+def _substitute(raw: str, variables: dict) -> str:
+    """把 variables 表中的 {{ name }} 替换为其值（env.* 原样保留）。"""
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1).strip()
+        if name.startswith("env."):
+            return match.group(0)
+        if name in variables and variables[name] is not None:
+            return str(variables[name])
+        return match.group(0)
+
+    return PLACEHOLDER_RE.sub(_replace, raw)
+
+
+def _context_variables(context: str | Path | None) -> dict:
+    context_path = Path(context) if context is not None else None
+    if context_path is None or not context_path.is_file():
+        return {}
+    try:
+        data = json.loads(context_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    variables = data.get("variables") if isinstance(data, dict) else None
+    return variables if isinstance(variables, dict) else {}
+
+
+def _demo_variables(raw: str) -> dict:
+    """demo.variables 自带的变量表（YAML 内定义，无需 --context）。"""
+    try:
+        doc = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    variables = doc.get("variables")
+    return variables if isinstance(variables, dict) else {}
+
+
+def _placeholder_findings(yaml_path: Path, context: str | Path | None = None) -> list[dict]:
+    """列出 YAML 中未解析的 {{...}} 占位符（context / demo.variables 已代入的不算）。"""
     try:
         raw = yaml_path.read_text(encoding="utf-8")
     except OSError:
         return []
+    raw = _substitute(raw, _context_variables(context))
+    raw = _substitute(raw, _demo_variables(raw))
     missing_context: list[str] = []
     missing_env: list[str] = []
     for match in PLACEHOLDER_RE.finditer(raw):
@@ -158,8 +201,8 @@ def _placeholder_findings(yaml_path: Path) -> list[dict]:
     return findings
 
 
-def _check_structure(demo: Demo) -> list[dict]:
-    """结构体检：等待预算提示与 continuation 末镜提示。"""
+def _check_structure(demo: Demo, context: str | Path | None = None) -> list[dict]:
+    """结构体检：等待预算提示（随镜头数缩放）与 continuation 末镜提示。"""
     findings: list[dict] = []
     total_wait = 0.0
     wait_actions = {"ready", "wait_gone", "wait_function", "wait_text", "wait_enabled"}
@@ -172,12 +215,13 @@ def _check_structure(demo: Demo) -> list[dict]:
                     timeout = step.get("timeout")
                     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
                         total_wait += float(timeout)
-    if total_wait > MAX_WAIT_BUDGET:
+    budget = max(MAX_WAIT_BUDGET, WAIT_BUDGET_PER_SHOT * len(demo.shots))
+    if total_wait > budget:
         findings.append(
             make_finding(
                 "STRUCTURE_WARN",
                 "",
-                f"镜头显式等待总和 {total_wait:.0f}s 超过 {MAX_WAIT_BUDGET:g}s，检查 target 预算",
+                f"镜头显式等待总和 {total_wait:.0f}s 超过预算 {budget:.0f}s（基础 {MAX_WAIT_BUDGET:g}s + 每镜 {WAIT_BUDGET_PER_SHOT:g}s），检查 target 预算",
                 severity="warning",
                 retryable=False,
                 suggested_action=(
@@ -200,13 +244,19 @@ def _check_structure(demo: Demo) -> list[dict]:
     return findings
 
 
-def verify_demo(demo: Demo, *, yaml_path: str | Path, srt_path: str | Path | None = None) -> dict:
+def verify_demo(
+    demo: Demo,
+    *,
+    yaml_path: str | Path,
+    srt_path: str | Path | None = None,
+    context: str | Path | None = None,
+) -> dict:
     """运行全部校验，返回 {status, findings}；status 为 ok/failed。"""
     findings: list[dict] = []
     if srt_path is not None:
         findings.extend(_check_subtitles(demo, Path(srt_path)))
-    findings.extend(_placeholder_findings(Path(yaml_path)))
-    findings.extend(_check_structure(demo))
+    findings.extend(_placeholder_findings(Path(yaml_path), context))
+    findings.extend(_check_structure(demo, context))
     return {
         "status": "failed" if any(f["severity"] == "error" for f in findings) else "ok",
         "demo": demo.name,
@@ -227,7 +277,7 @@ def verify_file(
     try:
         demo = load_demo(yaml_path, context, allow_unresolved_env=True)
     except Exception as exc:
-        findings = _placeholder_findings(Path(yaml_path))
+        findings = _placeholder_findings(Path(yaml_path), context)
         if not findings:
             findings = [
                 make_finding(
@@ -246,4 +296,4 @@ def verify_file(
             "findings": findings,
             "error": str(exc),
         }
-    return verify_demo(demo, yaml_path=yaml_path, srt_path=srt_path)
+    return verify_demo(demo, yaml_path=yaml_path, srt_path=srt_path, context=context)
