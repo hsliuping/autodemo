@@ -214,5 +214,55 @@ class SrtTests(unittest.TestCase):
             self.assertEqual(cues[0][2], "第一镜旁白。")
 
 
+class FreezeAnimationsTests(unittest.TestCase):
+    def test_init_script_is_immediately_invoked(self) -> None:
+        from autodemo.record import install_freeze_animations
+
+        scripts: list[str] = []
+
+        class _Ctx:
+            def add_init_script(self, script: str) -> None:
+                scripts.append(script)
+
+        install_freeze_animations(_Ctx(), True)
+        self.assertEqual(len(scripts), 1)
+        body = scripts[0].strip()
+        # Playwright 只执行脚本不会调用裸箭头函数，必须写成 IIFE，否则禁动画 CSS 永不生效
+        self.assertTrue(body.startswith("(() => {"), body[:20])
+        self.assertTrue(body.endswith("})();"), body[-20:])
+
+    def test_shot_level_override_parsing_and_cache_key(self) -> None:
+        yaml_text = DEMO_YAML + (
+            "  - id: second\n"
+            "    narration: 第二镜旁白。\n"
+            "    freeze_animations: true\n"
+            "    steps:\n"
+            "      - wait: 0.1\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
+        self.assertIsNone(demo.shots[0].freeze_animations)
+        self.assertTrue(demo.shots[1].freeze_animations)
+        key_inherit = artifact_key(demo, demo.shots[0])
+        demo.shots[1].freeze_animations = False
+        key_disabled = artifact_key(demo, demo.shots[1])
+        demo.shots[1].freeze_animations = True
+        key_enabled = artifact_key(demo, demo.shots[1])
+        self.assertEqual(key_inherit["inputs"]["freeze_animations"], False)
+        self.assertNotEqual(key_disabled["key"], key_enabled["key"])
+
+    def test_shot_level_override_rejects_non_bool(self) -> None:
+        yaml_text = DEMO_YAML + (
+            "  - id: second\n"
+            "    narration: 第二镜旁白。\n"
+            "    freeze_animations: \"yes\"\n"
+            "    steps:\n"
+            "      - wait: 0.1\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                load_demo(_write(Path(td), "demo.yaml", yaml_text))
+
+
 if __name__ == "__main__":
     unittest.main()

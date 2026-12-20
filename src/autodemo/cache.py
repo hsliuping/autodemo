@@ -61,7 +61,10 @@ def artifact_key(
         payload["cursor_highlight"] = demo.cursor_highlight
         payload["mask_selectors"] = demo.mask_selectors
         payload["page_background"] = demo.page_background
-        payload["freeze_animations"] = demo.freeze_animations
+        # 镜头级 freeze_animations 覆盖进 key，避免开关切换后误复用旧片段
+        payload["freeze_animations"] = (
+            shot.freeze_animations if shot.freeze_animations is not None else demo.freeze_animations
+        )
         payload["setup"] = demo.setup
         payload["shared_setup"] = demo.shared_setup
         payload["fingerprint"] = demo.fingerprint

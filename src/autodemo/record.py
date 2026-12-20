@@ -220,12 +220,12 @@ def install_freeze_animations(context, enabled: bool) -> None:
     if not enabled:
         return
     context.add_init_script(
-        "() => { const s = document.createElement('style'); s.textContent ="
+        "(() => { const s = document.createElement('style'); s.textContent ="
         " '*{transition:none!important;animation:none!important}'"
         " + ' .el-loading-mask{background:transparent!important}'"
         " + ' .el-loading-mask .el-loading-spinner{display:none!important}'"
         " + ' .el-loading-mask .el-loading-text{display:none!important}';"
-        " document.head.appendChild(s); }"
+        " (document.head || document.documentElement).appendChild(s); })();"
     )
 
 
@@ -735,7 +735,12 @@ def record_shots(
         p = sync_playwright().start()
         browser = p.chromium.launch(headless=demo.headless, args=demo.browser_args)
 
-        def new_context():
+        def effective_freeze(shot: Shot) -> bool:
+            if shot.freeze_animations is None:
+                return demo.freeze_animations
+            return shot.freeze_animations
+
+        def new_context(freeze_animations: bool | None = None):
             context = browser.new_context(
                 viewport={"width": demo.viewport.width, "height": demo.viewport.height},
                 record_video_dir=str(tmp),
@@ -745,7 +750,10 @@ def record_shots(
                 install_cursor_highlight(context)
             install_mask_selectors(context, demo.mask_selectors)
             install_page_background(context, demo.page_background)
-            install_freeze_animations(context, demo.freeze_animations)
+            install_freeze_animations(
+                context,
+                demo.freeze_animations if freeze_animations is None else freeze_animations,
+            )
             if demo.block_external:
                 base_host = urlsplit(demo.base_url).hostname or ""
 
@@ -759,7 +767,8 @@ def record_shots(
                 context.route("**/*", _guard)
             return context
 
-        ctx = new_context()
+        first_pending = demo.shots[pending_runs[0][0] - 1] if pending_runs else None
+        ctx = new_context(effective_freeze(first_pending)) if first_pending else new_context()
         setup_page: Page | None = None
         shared_setup_page = False
         try:
@@ -792,7 +801,11 @@ def record_shots(
                     page = setup_page
                     setup_page = None
                 else:
-                    shot_ctx = new_context() if first_shot.fresh_context else ctx
+                    shot_ctx = (
+                        new_context(effective_freeze(first_shot))
+                        if first_shot.fresh_context
+                        else ctx
+                    )
                     page = shot_ctx.new_page()
                 if demo.page_background:
                     # Chromium only: 把渲染器默认底色（含导航提交瞬间的空白帧）设为深色
