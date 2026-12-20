@@ -33,16 +33,22 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - CLI 兜底：任何子命令都支持 `--json`，输出统一报告结构；
   退出码 `0` 成功、`1` 执行失败、`2` 校验错误（YAML / 参数问题）。
 
-## 写 YAML 之前：先读知识包（分镜设计 + 旁白叙事 + 系列规划 + 数据准备）
+## 写 YAML 之前：先读知识包（分镜设计 + 旁白叙事 + 系列规划 + 数据准备 + 交互踩坑 + 发布清单）
 
 镜头拆分/合并、连续性判断、开场与功能前的说明等叙事决策，都由 Agent/人做出；
-产品把踩过的坑沉淀为随包分发的知识包（`shot-design`、`narration`、`series`、`data-prep`），
-写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
+产品把踩过的坑沉淀为随包分发的知识包（`shot-design`、`narration`、`series`、`data-prep`、
+`nav-pitfalls`、`release-checklist`），写或改 `demo.yaml` 前先读一次，避免换一个 Agent 就反复出问题：
 
-- MCP：`get_knowledge(topic="shot-design")` / `get_knowledge(topic="narration")` / `get_knowledge(topic="series")` / `get_knowledge(topic="data-prep")`（`topic="list"` 列出全部主题）
-- CLI：`autodemo knowledge shot-design` / `autodemo knowledge narration` / `autodemo knowledge series` / `autodemo knowledge data-prep`（`autodemo knowledge` 列出主题）
+- MCP：`get_knowledge(topic="shot-design")` / `get_knowledge(topic="narration")` / `get_knowledge(topic="series")` / `get_knowledge(topic="data-prep")` / `get_knowledge(topic="nav-pitfalls")` / `get_knowledge(topic="release-checklist")`（`topic="list"` 列出全部主题）
+- CLI：`autodemo knowledge shot-design` / `autodemo knowledge narration` / `autodemo knowledge series` / `autodemo knowledge data-prep` / `autodemo knowledge nav-pitfalls` / `autodemo knowledge release-checklist`（`autodemo knowledge` 列出主题）
 
 速记规则（详见知识包）：
+
+- 进功能页一律走左侧菜单点击，不用 goto 直跳（例外：登录页、`/dashboard` 落地页、8765 静态图卡）；改了导航同步改旁白措辞。
+- Element Plus 菜单别重复点已展开的 `.el-sub-menu__title`（会折叠）；用 `closest('.el-sub-menu')` 限定容器 + `text-is` 精确匹配。
+- 等待条件等结构/内容（`.el-tabs__item` → 点页签 → 等目标内容），别等空态文案。
+- 开场镜头加 `ready` + `record_after_ready: true` 裁掉加载遮罩；验收抽 t=0 首帧拼接触表看封面。
+- 发布前四件套：导航规范扫描、统一质检、菜单导航抽帧接触表、首帧封面接触表；本地安装版不出现「云端用户/云端地址」字样。
 
 - 默认按「一镜一个主信息点」拆镜；单镜预计 >25s、步骤 >8 或显式等待 >15s 先考虑拆镜。
 - 一镜到底只用于连续操作本身就是卖点的场景，且时长 ≤25s。

@@ -131,7 +131,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo preflight <demo.yaml>` | 只跑环境前置检查（`preflight` 声明的环境变量/文件/TCP/HTTP/tools，以及 `demo.login` 登录体检、`demo.disk_min_gb` 磁盘余量与 ffmpeg 探测），不录制不构建 |
 | `autodemo verify <demo.yaml> [--srt x.srt]` | 交付校验：SRT 与 YAML 旁白逐字核对（剥离汉字与 ASCII 间空格属可接受差异）、未解析占位符/未设置环境变量（占位符检查前会先代入 `--context` 的 variables 与 YAML 内 `variables`）、等待预算（随镜头数缩放）与末镜 continuation 提示 |
 | `autodemo voices [--locale zh-CN] [--gender male/female]` | 音色目录（默认男声 `zh-CN-YunxiNeural`，女声如 `zh-CN-XiaoxiaoNeural`）；`demo.voice` 写入目录内 id 即可切换，换音色自动失效旧音频 |
-| `autodemo knowledge [topic]` | 产品内置知识包：`shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）、`narration`（开场/功能前说明/三拍叙事/收尾与口播稿写法）、`series`（视频清单/观看顺序/命名规范）、`data-prep`（演示数据准备清单）；`knowledge` 不带参数列出主题，`--json` 返回机器可读内容 |
+| `autodemo knowledge [topic]` | 产品内置知识包：`shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）、`narration`（开场/功能前说明/三拍叙事/收尾与口播稿写法）、`series`（视频清单/观看顺序/命名规范）、`data-prep`（演示数据准备清单）、`nav-pitfalls`（菜单点击/Element Plus sub-menu 坑、等待条件要等结构别等空态）、`release-checklist`（逐镜缓存纪律、环境脱敏、发布前四件套、系列口径与本地安装版口径）；`knowledge` 不带参数列出主题，`--json` 返回机器可读内容 |
 | `autodemo cards serve <dir> [--port 8765]` | 拉起图卡素材静态服务（`demo.cards_dir` 配置后 `record`/`build` 会自动拉起并在结束时关闭） |
 | `autodemo cards lint <dir>` | 图卡素材 lint：卡片目录必须含 `styles.css`、HTML 引用的类名需在样式中定义 |
 | `autodemo studio [--root DIR] [--port 8899] [--no-open]` | 本地审片台（只读 Web 界面）：按系列名分组展示视频列表（系列名取 `demo.series`，无则按文件名前缀）→ 系列内视频列表（状态/时长/镜头数/findings）→ 单集成片预览 → 镜头看板（镜头画面/配音/旁白/时长/证据）→ 一键复制重跑命令；`--json` 只输出索引 JSON 不启动服务 |
@@ -248,7 +248,7 @@ shots:
 
 - 质检新增 `WHITE_SCREEN`（连续 ≥3 帧纯白/无结构画面）、`CUT`/`PAD`（镜头视频超出 target 被裁切 / 不足 target 克隆末帧）与失败现场 `visibility.json`（失败元素祖先链的 display/visibility/opacity 与 collapse 状态）。
 - `continuation: true` 的末镜切分已改为输出侧 `-ss` 精确重编码；末镜挂 continuation 会在录制与 `verify` 中给出提示。
-- 分镜设计与叙事经验（何时拆镜、何时一镜到底、同页 continuation 规则；开场结构、功能前转场说明、三拍叙事与收尾；视频清单/观看顺序/命名；演示数据准备清单）随包分发为知识包：`autodemo knowledge shot-design|narration|series|data-prep` 或 MCP `get_knowledge`，写 YAML 前由外部 Agent/人阅读对齐口径。
+- 分镜设计与叙事经验（何时拆镜、何时一镜到底、同页 continuation 规则；开场结构、功能前转场说明、三拍叙事与收尾；视频清单/观看顺序/命名；演示数据准备清单；界面交互与等待踩坑；发布前验收清单与流水线纪律）随包分发为知识包：`autodemo knowledge shot-design|narration|series|data-prep|nav-pitfalls|release-checklist` 或 MCP `get_knowledge`，写 YAML 前由外部 Agent/人阅读对齐口径。
 - 配音与音色：`demo.voice` 取值见 `autodemo voices`（默认男声 `zh-CN-YunxiNeural`，女声首选 `zh-CN-XiaoxiaoNeural`），MCP 可用 `list_voices` 查询；`rate` 全片统一，换音色或语速会自动失效旧音频缓存。
 - TTS 数字读法：合成前会把 4 位及以上连续数字按字符逐字念（股票代码等金融编号，如 `600001` 读「六零零零零一」），SRT 字幕保持 YAML 原文；短数字与百分比正常读。
 

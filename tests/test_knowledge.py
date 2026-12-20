@@ -28,6 +28,13 @@ class KnowledgePackTests(unittest.TestCase):
         data_prep = knowledge.get_guide("data-prep")
         self.assertIn("开录前数据清单", data_prep["content"])
         self.assertIn("pre_record", data_prep["content"])
+        nav = knowledge.get_guide("nav-pitfalls")
+        self.assertIn("el-sub-menu", nav["content"])
+        self.assertIn("空态", nav["content"])
+        release = knowledge.get_guide("release-checklist")
+        self.assertIn("首帧封面", release["content"])
+        self.assertIn("逐镜头缓存", release["content"])
+        self.assertIn("云端", release["content"])
         with self.assertRaises(ValueError):
             knowledge.get_guide("no-such-topic")
 
@@ -48,6 +55,8 @@ class KnowledgePackTests(unittest.TestCase):
         self.assertIn("narration", topic_ids)
         self.assertIn("series", topic_ids)
         self.assertIn("data-prep", topic_ids)
+        self.assertIn("nav-pitfalls", topic_ids)
+        self.assertIn("release-checklist", topic_ids)
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.main(["knowledge", "no-such", "--json"])
@@ -74,6 +83,8 @@ class KnowledgePackTests(unittest.TestCase):
         self.assertTrue((kdir / "narration.md").is_file())
         self.assertTrue((kdir / "series.md").is_file())
         self.assertTrue((kdir / "data-prep.md").is_file())
+        self.assertTrue((kdir / "nav-pitfalls.md").is_file())
+        self.assertTrue((kdir / "release-checklist.md").is_file())
         pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn("[tool.setuptools.package-data]", pyproject)
         self.assertIn("knowledge/*.md", pyproject)
