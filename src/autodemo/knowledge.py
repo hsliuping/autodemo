@@ -37,6 +37,20 @@ TOPICS: dict[str, dict] = {
         "summary": "开录前必须重置/准备的数据、旁白数字对齐与常见数据踩坑。",
         "file": "data-prep.md",
     },
+    "nav-pitfalls": {
+        "id": "nav-pitfalls",
+        "title": "界面交互与等待条件踩坑（Element Plus 等）",
+        "summary": "菜单/页签怎么点不踩坑（不重复点已展开 sub-menu、容器限定、text-is）、"
+        "等待条件要等结构而不是空态文案。",
+        "file": "nav-pitfalls.md",
+    },
+    "release-checklist": {
+        "id": "release-checklist",
+        "title": "发布前验收清单与流水线纪律",
+        "summary": "逐镜缓存与重录纪律、环境交代与脱敏、发布前四件套（导航扫描/质检/"
+        "导航抽帧接触表/首帧封面接触表）、系列口径与本地安装版口径。",
+        "file": "release-checklist.md",
+    },
 }
 _HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 
