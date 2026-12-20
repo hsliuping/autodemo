@@ -645,9 +645,16 @@ def run_steps(
     base_url: str,
     timeout: int = 30000,
     shot_id: str = "setup",
+    timings: dict | None = None,
 ) -> float | None:
-    """执行镜头步骤；返回镜头内首次 ready 成功的 monotonic 时间戳。"""
+    """执行镜头步骤；返回镜头内首次 ready 成功的 monotonic 时间戳。
+
+    传入 ``timings`` 时写入 ``nav_hidden_at``：本次步骤中首次隐藏导航加载
+    遮罩的 monotonic 时间戳（goto 自动收起或 ready 成功时），供录制阶段
+    自动裁掉片头遮罩段。
+    """
     first_ready_at: float | None = None
+    nav_hidden_at: float | None = None
     for step_index, step in enumerate(steps, 1):
         action = _action_name(step)
         target = _action_target(action, step)
@@ -675,6 +682,8 @@ def run_steps(
                         page.evaluate(
                             "() => window.__autodemoHideNavOverlay && window.__autodemoHideNavOverlay()"
                         )
+                        if nav_hidden_at is None:
+                            nav_hidden_at = time.monotonic()
                     except Exception:
                         pass
             elif action == "click":
@@ -705,8 +714,12 @@ def run_steps(
                     _set_cursor_hidden(page, False)
             elif action == "ready":
                 ready_ok = _run_ready(page, step, shot_id, step_index)
-                if ready_ok and first_ready_at is None:
-                    first_ready_at = time.monotonic()
+                if ready_ok:
+                    ready_at = time.monotonic()
+                    if first_ready_at is None:
+                        first_ready_at = ready_at
+                    if nav_hidden_at is None:
+                        nav_hidden_at = ready_at
             elif action in {"wait_gone", "wait_function", "wait_text", "wait_enabled"}:
                 _run_wait(page, step, shot_id, step_index)
         except Exception as exc:
@@ -721,7 +734,31 @@ def run_steps(
                 else ""
             )
             raise error from exc
+    if timings is not None:
+        timings["nav_hidden_at"] = nav_hidden_at
     return first_ready_at
+
+
+def leading_mask_gate_seconds(
+    shot: Shot,
+    shot_wall_start: float,
+    first_ready_at: float | None,
+    timings: dict,
+) -> tuple[float, bool]:
+    """计算片头需要裁掉的秒数，返回 (秒数, 是否为片头遮罩自动裁剪)。
+
+    - 显式 ``record_after_ready``：裁到镜头内首个 ready 成功点；
+    - 默认行为：镜头以 goto 开场时，遮罩隐藏前画面只有空白页与「页面加载中」
+      遮罩，不应进入成片（否则视频封面就是加载卡），自动裁到遮罩隐藏点。
+      这层保护由引擎兜底，不依赖 YAML 手工声明。
+    """
+    if shot.record_after_ready and first_ready_at is not None:
+        return max(0.0, first_ready_at - shot_wall_start), False
+    nav_hidden_at = timings.get("nav_hidden_at")
+    starts_with_goto = bool(shot.steps) and _action_name(shot.steps[0]) == "goto"
+    if starts_with_goto and nav_hidden_at is not None:
+        return max(0.0, nav_hidden_at - shot_wall_start), True
+    return 0.0, False
 
 
 def _split_continuous_clip(
@@ -985,17 +1022,25 @@ def record_shots(
                         shot_wall_start = time.monotonic()
                         t_start = shot_wall_start - t0
                         diag_before = _diag_mark(diag)
+                        timings: dict = {}
                         first_ready_at = run_steps(
-                            page, shot.steps, demo.base_url, shot_id=shot.id
+                            page,
+                            shot.steps,
+                            demo.base_url,
+                            shot_id=shot.id,
+                            timings=timings,
                         )
-                        gate_seconds = 0.0
-                        if shot.record_after_ready and first_ready_at is not None:
-                            gate_seconds = max(0.0, first_ready_at - shot_wall_start)
+                        gate_seconds, auto_mask_trim = leading_mask_gate_seconds(
+                            shot, shot_wall_start, first_ready_at, timings
+                        )
                         effective_start = t_start + gate_seconds
                         if gate_seconds > 0.05:
-                            print(
-                                f"[录制] {shot.id}: 从首个就绪点开始，裁除加载段 {gate_seconds:.2f}s"
+                            label = (
+                                "自动裁掉片头加载遮罩段"
+                                if auto_mask_trim
+                                else "从首个就绪点开始"
                             )
+                            print(f"[录制] {shot.id}: {label}，裁除 {gate_seconds:.2f}s")
                         bounds.append((idx, effective_start))
                         recorded = artifacts[idx - 1]
                         recorded.findings = check_blank_page(

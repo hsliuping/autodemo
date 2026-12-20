@@ -114,6 +114,17 @@ def artifact_key(
         payload["setup"] = demo.setup
         payload["shared_setup"] = demo.shared_setup
         payload["fingerprint"] = demo.fingerprint
+        # 录制行为版本：以 goto 开场的镜头由引擎默认裁掉片头导航遮罩段
+        # （见 record.leading_mask_gate_seconds）。旧片段首帧含加载遮罩且尺寸/mtime
+        # 不变时会误复用，这里标记失效重录；配音不受影响，不写入 audio 键。
+        if (
+            not audio
+            and not shot.record_after_ready
+            and shot.steps
+            and isinstance(shot.steps[0], dict)
+            and "goto" in shot.steps[0]
+        ):
+            payload["trim_leading_nav_mask"] = 1
     else:
         payload["window"] = demo.window
         payload["desktop"] = {

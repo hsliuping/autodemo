@@ -37,6 +37,12 @@ def _write(root: Path, name: str, text: str) -> Path:
     return path
 
 
+def _load_shot(shot_yaml: str) -> "Shot":
+    yaml_text = DEMO_YAML + shot_yaml
+    demo = load_demo(_write(Path(tempfile.mkdtemp()), "demo.yaml", yaml_text))
+    return demo.shots[-1]
+
+
 class VerifyTests(unittest.TestCase):
     def test_subtitle_cue_match_and_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -380,10 +386,70 @@ class NavigationMaskAndGateTests(unittest.TestCase):
                 self.evaluated.append(js)
 
         page = _Page()
+        timings: dict = {}
         self.assertIsNone(
-            run_steps(page, [{"goto": "/card.html"}], "http://127.0.0.1:8765", shot_id="card")
+            run_steps(
+                page,
+                [{"goto": "/card.html"}],
+                "http://127.0.0.1:8765",
+                shot_id="card",
+                timings=timings,
+            )
         )
         self.assertTrue(any("__autodemoHideNavOverlay" in js for js in page.evaluated))
+        # 自动收起遮罩后写入隐藏时间戳，供片头遮罩自动裁剪使用
+        self.assertIsNotNone(timings.get("nav_hidden_at"))
+
+    def test_leading_mask_gate_auto_trims_goto_shot(self) -> None:
+        from autodemo.record import leading_mask_gate_seconds
+
+        shot = _load_shot("  - id: intro\n    narration: 开场。\n    steps:\n      - goto: /intro\n      - wait: 0.5\n")
+        # 片头以 goto 开场且未显式 record_after_ready：默认裁到遮罩隐藏点
+        gate, auto = leading_mask_gate_seconds(shot, 100.0, None, {"nav_hidden_at": 100.24})
+        self.assertTrue(auto)
+        self.assertAlmostEqual(gate, 0.24, places=3)
+        # 遮罩未隐藏（如 ready 超时）时不裁，避免误删内容
+        gate, auto = leading_mask_gate_seconds(shot, 100.0, None, {"nav_hidden_at": None})
+        self.assertEqual((gate, auto), (0.0, False))
+
+    def test_leading_mask_gate_skips_non_goto_and_keeps_explicit_gate(self) -> None:
+        from autodemo.record import leading_mask_gate_seconds
+
+        # 非 goto 开场（续镜/点击）：不自动裁，保留画面
+        cont = _load_shot(
+            "  - id: tab\n    narration: 切换页签。\n    continuation: true\n"
+            "    steps:\n      - click: .tab\n"
+        )
+        self.assertEqual(
+            leading_mask_gate_seconds(cont, 100.0, 101.0, {"nav_hidden_at": 101.0}),
+            (0.0, False),
+        )
+        # 显式 record_after_ready 仍按首个 ready 时间点裁
+        gated = _load_shot(
+            "  - id: gated\n    narration: 就绪。\n    record_after_ready: true\n"
+            "    steps:\n      - goto: /open\n"
+            "      - ready:\n          selector: body\n"
+        )
+        gate, auto = leading_mask_gate_seconds(gated, 100.0, 100.8, {"nav_hidden_at": 100.8})
+        self.assertAlmostEqual(gate, 0.8, places=3)
+        self.assertFalse(auto)
+
+    def test_old_goto_shots_invalidate_video_cache_not_audio(self) -> None:
+        yaml_text = DEMO_YAML + (
+            "  - id: cont\n"
+            "    narration: 续镜。\n"
+            "    continuation: true\n"
+            "    steps:\n"
+            "      - click: .tab\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            demo = load_demo(_write(Path(td), "demo.yaml", yaml_text))
+        video_key = artifact_key(demo, demo.shots[0])
+        audio_key = artifact_key(demo, demo.shots[0], audio=True)
+        self.assertEqual(video_key["inputs"].get("trim_leading_nav_mask"), 1)
+        self.assertNotIn("trim_leading_nav_mask", audio_key["inputs"])
+        cont_key = artifact_key(demo, demo.shots[1])
+        self.assertNotIn("trim_leading_nav_mask", cont_key["inputs"])
 
     def test_record_after_ready_parsing_and_cache_key(self) -> None:
         yaml_text = DEMO_YAML + (

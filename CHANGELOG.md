@@ -6,6 +6,7 @@
 - 新增：VS Code 扩展「autodemo: 打开审片台」命令：自动在浏览器打开本地审片台，进程常驻至窗口关闭
 - 知识包新增两个主题：`nav-pitfalls`（导航走左侧菜单、Element Plus sub-menu 别重复点已展开分组、等待条件等结构别等空态文案）、`release-checklist`（逐镜缓存纪律、环境脱敏、发布前四件套、系列口径与本地安装版口径）；`shot-design` 补充导航规范与开场遮罩/首帧封面一节，`narration` 补充「旁白措辞与导航方式一致」
 - 知识包新增 `env-setup` 主题：演示配置文件集中管理参数与密钥（不写明文、不进版本控制）、开录前环境体检（`check` → `preflight` → `verify`）、环境变化重录纪律；`data-prep`/`release-checklist` 补充交叉引用
+- 录制引擎兜底：片头加载遮罩默认自动裁掉——以 `goto` 开场的镜头，遮罩隐藏前只有空白页与加载遮罩，成片默认从遮罩隐藏点开始（无需 YAML 手工声明 `record_after_ready`；显式 `ready` + `record_after_ready` 仍用于裁到首个就绪点）；旧片段缓存键加入行为版本自动失效重录，配音不受影响；`shot-design` 知识包同步说明
 
 ## v0.3.0 - 2026-12-20
 
