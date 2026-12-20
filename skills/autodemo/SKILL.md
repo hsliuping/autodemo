@@ -84,7 +84,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
    - 批量构建多个 demo：`run_build_all`（CLI：`autodemo build-all ... --continue-on-error --json`）。
 7. **审片**：读最终报告 `report.json` 的 `output`、`srt`、`burned`、`media`、`findings`；
    `findings` 清空或仅剩预期项，且 `media.duration`、音视频流存在，才算验收通过。
-   人工审片可用审片台 `autodemo studio --root <仓库根> --no-open`（本地只读 Web 界面：系列列表 → 系列内视频列表 → 单集成片/镜头看板/证据/重跑命令；`--json` 只输出索引 JSON），在浏览器打开提示的 `http://127.0.0.1:8899`。系列名优先取 YAML `demo.series`，未配置时按文件名前缀 `<系列>-<两位序号>-<主题>` 推断。
+   **已生成的视频用审片台查看**（管理界面）：`autodemo studio --root <仓库根>`（本地只读 Web 界面，浏览器打开 `http://127.0.0.1:8899`；系列列表 → 系列内视频列表 → 单集成片/镜头看板/证据/重跑命令）。审片台启动后把地址告诉用户，让用户在界面里看片；agent 自己清点产物时用 `autodemo studio --root <仓库根> --json`（只输出索引 JSON 不启动服务）。系列名优先取 YAML `demo.series`，未配置时按文件名前缀 `<系列>-<两位序号>-<主题>` 推断。
    需要交付视频之外产物时跑 `export_artifacts`（CLI：`autodemo export ...`），读 `manifest.json`
    的 `chapters` / `shots` / `findings` 与各产物路径。
    需要把全部交付物打包成分发件时跑 `package_deliverables`（或 `export_artifacts` 前用
@@ -95,6 +95,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 | MCP 工具 | CLI 等价 | 作用 |
 | --- | --- | --- |
 | `get_knowledge` | `autodemo knowledge [topic]` | 读取分镜设计与连续性知识包 |
+| —（CLI） | `autodemo studio --root . [--json]` | 审片台：浏览器界面查看已生成的视频（系列 → 视频列表 → 单集）；`--json` 只输出索引 JSON |
 | `validate_demo` | 无（`autodemo check` 仅查依赖） | 校验 YAML、返回镜头与 quality 阈值 |
 | `list_shots` | 无 | 列出镜头 id、旁白、动作 |
 | `run_shot` | `record --only` + `voice --only` / `build --only` | 单镜执行与质检 |

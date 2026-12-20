@@ -309,7 +309,11 @@ def run_build(
 
 @mcp.tool(name="get_run_report")
 def get_run_report(work: str | None = None, report: str | None = None) -> dict:
-    """读取上次构建报告 JSON（含失败报告与 findings）。"""
+    """读取上次构建报告 JSON（含失败报告与 findings）。
+
+    报告里带 `studio` 提示：生成的视频可用审片台查看（autodemo studio --root <仓库根>，
+    浏览器打开 http://127.0.0.1:8899）；agent 清点产物用 `--json` 只输出索引。
+    """
     path = _report_path(report, work)
     data = _load_report(report, work)
     if data is None:
@@ -318,6 +322,11 @@ def get_run_report(work: str | None = None, report: str | None = None) -> dict:
     return {
         "found": True,
         "path": str(path),
+        "studio": {
+            "command": f"autodemo studio --root {path.parent.parent}",
+            "url": "http://127.0.0.1:8899",
+            "note": "生成好的视频用审片台查看（浏览器界面）；agent 清点产物用 --json 只输出索引 JSON 不启动服务。",
+        },
         "failure_context": str(failure_context_path) if failure_context_path.is_file() else None,
         "report": data,
     }
