@@ -42,6 +42,28 @@ _VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv"}
 _AUDIO_EXT = {".mp3", ".wav", ".m4a"}
 _IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
+# 系列归属推断：优先 demo.series 显式字段，其次文件名前缀 <系列>-<两位序号>-<主题>
+_SERIES_RE = re.compile(r"^(.+?)[-_](\d{2}[a-z]?)(?:[-_].+)?$")
+UNGROUPED_SERIES = "未分组"
+
+
+def _series_of(name: str, demo: dict | None = None) -> str:
+    """推断单集所属系列名；无法推断时归入「未分组」。"""
+    if isinstance(demo, dict):
+        explicit = demo.get("series")
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+    match = _SERIES_RE.match(name)
+    if match:
+        return match.group(1)
+    return UNGROUPED_SERIES
+
+
+def _series_sort_key(name: str):
+    """系列排序：自然序，「未分组」始终排最后。"""
+    parts = [(1, part) if isinstance(part, str) else (0, part) for part in _natural_key(name)]
+    return (name == UNGROUPED_SERIES, parts)
+
 
 def _natural_key(name: str):
     """自然排序键：03 < 06a < 06b < 10，而非字典序的 03 < 06a < 10 < 6b。"""
@@ -187,6 +209,7 @@ def build_catalog(root: Path | str) -> dict:
         episodes.append(
             {
                 "id": name,
+                "series": _series_of(name, yaml_demo),
                 "status": status,
                 "yaml_path": str(yaml_info["path"]) if yaml_info else None,
                 "report_path": str(latest[name][0]) if name in latest else None,
@@ -201,7 +224,32 @@ def build_catalog(root: Path | str) -> dict:
                 "platform": (report.get("platform") or yaml_demo.get("platform") or ""),
             }
         )
-    return {"root": str(root), "episodes": episodes}
+    return {"root": str(root), "episodes": episodes, "series": _group_series(episodes)}
+
+
+def _group_series(episodes: list[dict]) -> list[dict]:
+    """按系列名归并：每个系列显示集数、状态分布与总时长，便于先看系列再进单集。"""
+    groups: dict[str, list[dict]] = {}
+    for episode in episodes:
+        groups.setdefault(str(episode.get("series") or UNGROUPED_SERIES), []).append(episode)
+
+    series = []
+    for name in sorted(groups, key=_series_sort_key):
+        members = groups[name]
+        series.append(
+            {
+                "id": name,
+                "title": name,
+                "episode_count": len(members),
+                "ok": sum(1 for item in members if item["status"] == "ok"),
+                "failed": sum(1 for item in members if item["status"] == "failed"),
+                "unbuilt": sum(1 for item in members if item["status"] == "unbuilt"),
+                "findings_total": sum(int(item.get("findings_total") or 0) for item in members),
+                "duration": round(sum(float(item.get("duration") or 0) for item in members), 2),
+                "updated_at": max((item.get("built_at") or "") for item in members),
+            }
+        )
+    return series
 
 
 def _mtime_iso(path: Path) -> str:
@@ -332,6 +380,7 @@ def episode_detail(catalog: dict, episode_id: str) -> dict:
 
     return {
         "id": episode["id"],
+        "series": episode.get("series") or UNGROUPED_SERIES,
         "status": episode["status"],
         "yaml_path": episode.get("yaml_path"),
         "report_path": episode.get("report_path"),

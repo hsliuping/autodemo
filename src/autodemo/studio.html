@@ -40,7 +40,28 @@ main{max-width:1280px;margin:0 auto;padding:24px}
 .chip.active{border-color:var(--accent);color:#fff;background:rgba(91,140,255,.18)}
 input.search{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 14px;color:var(--text);outline:none}
 input.search:focus{border-color:var(--accent)}
+/* 系列列表 */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.series{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;cursor:pointer;transition:border-color .15s,transform .15s}
+.series:hover{border-color:var(--accent);transform:translateY(-1px)}
+.series h3{margin:0 0 6px;font-size:17px;word-break:break-all}
+.series .sub{color:var(--muted);font-size:12px}
+.series .meta{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:12px}
+.series .pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+
+/* 系列内视频列表 */
+.series-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.series-head h1{margin:0;font-size:20px}
+.series-head .meta{color:var(--muted);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
+.ep-list{display:flex;flex-direction:column;gap:8px}
+.ep-row{display:grid;grid-template-columns:52px 1fr auto;gap:12px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;cursor:pointer;transition:border-color .15s,background .15s}
+.ep-row:hover{border-color:var(--accent);background:var(--panel2)}
+.ep-row .num{font-size:18px;font-weight:700;color:var(--muted);text-align:center}
+.ep-row .title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;font-weight:600;word-break:break-all}
+.ep-row .title .file{color:var(--muted);font-size:12px;font-weight:400}
+.ep-row .sub{color:var(--muted);font-size:12px;margin-top:4px;display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.ep-row .right{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+
 .ep{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;cursor:pointer;transition:border-color .15s,transform .15s}
 .ep:hover{border-color:var(--accent);transform:translateY(-1px)}
 .ep h3{margin:0 0 8px;font-size:15px;display:flex;align-items:center;gap:8px;word-break:break-all}
@@ -119,7 +140,7 @@ ol.actions-plain li{margin:2px 0;word-break:break-word}
 <aside id="drawer" class="hidden"></aside>
 <script>
 "use strict";
-const state = { catalog: null, episode: null, filter: "all", query: "", fFilter: "all", drawerShot: null };
+const state = { catalog: null, episode: null, seriesId: null, filter: "all", query: "", fFilter: "all", drawerShot: null };
 
 const STATUS_LABEL = { ok: "通过", failed: "失败", unbuilt: "未构建", not_built: "未构建" };
 const SEV_LABEL = { error: "错误", warning: "警告", info: "提示" };
@@ -141,6 +162,11 @@ function statusPill(status) {
 }
 function sevPill(sev, count) {
   return `<span class="pill ${esc(sev)}">${SEV_LABEL[sev] || esc(sev)} ${count}</span>`;
+}
+/** 从集名提取序号与主题：v4-trial-03-depth-levels → {num:"03", topic:"depth-levels"} */
+function epSplit(id) {
+  const m = /^(.+?)[-_](\d{2}[a-z]?)(?:[-_](.+))?$/.exec(id || "");
+  return m ? { num: m[2], topic: m[3] || id } : { num: "", topic: id || "" };
 }
 function toast(msg) {
   const el = document.createElement("div");
@@ -176,71 +202,107 @@ function route() {
     state.episode = null;
     render();
     loadEpisode(id).catch((err) => { document.getElementById("app").innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`; });
+  } else if (hash.startsWith("#/s/")) {
+    state.episode = null;
+    state.seriesId = decodeURIComponent(hash.slice(4));
+    loadCatalog().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`; });
   } else {
     state.episode = null;
+    state.seriesId = null;
     loadCatalog().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`; });
   }
 }
 
-/* ---------- 系列总览 ---------- */
-function renderSeries() {
+/* ---------- 首页：系列列表 ---------- */
+function renderHome() {
   const cat = state.catalog;
+  const seriesList = cat.series || [];
   const eps = cat.episodes || [];
-  const total = eps.length;
-  const okN = eps.filter((e) => e.status === "ok").length;
-  const failN = eps.filter((e) => e.status === "failed").length;
-  const unbuiltN = eps.filter((e) => e.status === "unbuilt").length;
-  const warnN = eps.filter((e) => e.findings && (e.findings.warning || 0) > 0).length;
+  const totalEp = eps.length;
 
-  document.getElementById("crumbs").innerHTML = `<b>系列总览</b> · ${esc(cat.root)}`;
-  const filters = [
-    ["all", `全部 ${total}`], ["ok", `通过 ${okN}`], ["failed", `失败 ${failN}`],
-    ["unbuilt", `未构建 ${unbuiltN}`], ["warn", `有告警 ${warnN}`],
-  ];
-  let list = eps;
-  if (state.filter === "ok") list = eps.filter((e) => e.status === "ok");
-  else if (state.filter === "failed") list = eps.filter((e) => e.status === "failed");
-  else if (state.filter === "unbuilt") list = eps.filter((e) => e.status === "unbuilt");
-  else if (state.filter === "warn") list = eps.filter((e) => e.findings && (e.findings.warning || 0) > 0);
+  document.getElementById("crumbs").innerHTML = `<b>系列</b> · ${esc(cat.root)}`;
+  let list = seriesList;
   const q = state.query.trim().toLowerCase();
-  if (q) list = list.filter((e) => e.id.toLowerCase().includes(q) || (e.yaml_name || "").toLowerCase().includes(q));
+  if (q) list = list.filter((s) => s.id.toLowerCase().includes(q) || (eps.some((e) => e.series === s.id && (e.id.toLowerCase().includes(q) || (e.yaml_name || "").toLowerCase().includes(q)))));
 
-  const cards = list.length ? list.map((e) => {
-    const f = e.findings || {};
-    const pills = Object.keys(f).filter((k) => f[k]).map((k) => sevPill(k, f[k])).join("");
-    return `<div class="ep" data-ep="${esc(e.id)}">
-      <h3>${esc(e.id)} ${statusPill(e.status)}</h3>
-      ${e.yaml_name ? `<div style="color:var(--muted);font-size:12px">${esc(e.yaml_name)}</div>` : ""}
+  const cards = list.length ? list.map((s) => {
+    const pills = [s.ok ? `<span class="pill ok">通过 ${s.ok}</span>` : "", s.failed ? `<span class="pill failed">失败 ${s.failed}</span>` : "", s.unbuilt ? `<span class="pill unbuilt">未构建 ${s.unbuilt}</span>` : ""].join("");
+    return `<div class="series" data-series="${esc(s.id)}">
+      <h3>${esc(s.title)}</h3>
+      <div class="sub">${s.episode_count} 集视频</div>
       <div class="meta">
-        <span>时长 ${fmtDur(e.duration)}</span>
-        <span>镜头 ${e.shot_count}</span>
-        ${e.built_at ? `<span>构建 ${esc(e.built_at)}</span>` : "<span>尚未构建</span>"}
-        ${e.platform ? `<span>${esc(e.platform)}</span>` : ""}
+        <span>总时长 ${fmtDur(s.duration)}</span>
+        ${s.findings_total ? `<span>发现项 ${s.findings_total}</span>` : ""}
+        ${s.updated_at ? `<span>最近构建 ${esc(s.updated_at)}</span>` : "<span>尚未构建</span>"}
       </div>
-      ${pills ? `<div class="findings">${pills}</div>` : ""}
+      <div class="pills">${pills}</div>
     </div>`;
-  }).join("") : `<div class="panel empty" style="grid-column:1/-1">没有匹配的演示集${eps.length ? "" : "（根目录下未发现 demo.yaml 构建产物）"}</div>`;
+  }).join("") : `<div class="panel empty" style="grid-column:1/-1">没有匹配的系列${seriesList.length ? "" : "（根目录下未发现 demo.yaml 构建产物）"}</div>`;
 
   document.getElementById("app").innerHTML = `
     <div class="stats">
-      <div class="stat"><div class="num">${total}</div><div class="lbl">演示集</div></div>
-      <div class="stat"><div class="num" style="color:var(--ok)">${okN}</div><div class="lbl">通过</div></div>
-      <div class="stat"><div class="num" style="color:var(--err)">${failN}</div><div class="lbl">失败</div></div>
-      <div class="stat"><div class="num" style="color:var(--muted)">${unbuiltN}</div><div class="lbl">未构建</div></div>
-      <div class="stat"><div class="num" style="color:var(--warn)">${warnN}</div><div class="lbl">有告警</div></div>
+      <div class="stat"><div class="num">${seriesList.length}</div><div class="lbl">系列</div></div>
+      <div class="stat"><div class="num">${totalEp}</div><div class="lbl">视频</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">${eps.filter((e) => e.status === "ok").length}</div><div class="lbl">通过</div></div>
+      <div class="stat"><div class="num" style="color:var(--err)">${eps.filter((e) => e.status === "failed").length}</div><div class="lbl">失败</div></div>
+      <div class="stat"><div class="num" style="color:var(--muted)">${eps.filter((e) => e.status === "unbuilt").length}</div><div class="lbl">未构建</div></div>
     </div>
     <div class="toolbar">
-      <div class="chips">${filters.map(([k, label]) => `<button class="chip ${state.filter === k ? "active" : ""}" data-filter="${k}">${label}</button>`).join("")}</div>
-      <input class="search" id="searchInput" placeholder="搜索演示集名称 / 文件名…" value="${esc(state.query)}">
+      <input class="search" id="searchInput" placeholder="搜索系列名 / 视频名 / 文件名…" value="${esc(state.query)}">
     </div>
     <div class="grid">${cards}</div>`;
 
-  document.querySelectorAll("[data-filter]").forEach((el) => {
-    el.onclick = () => { state.filter = el.dataset.filter; renderSeries(); };
-  });
   const search = document.getElementById("searchInput");
-  search.oninput = () => { state.query = search.value; renderSeries(); const s = document.getElementById("searchInput"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); };
-  document.querySelectorAll("[data-ep]").forEach((el) => {
+  search.oninput = () => { state.query = search.value; renderHome(); const s = document.getElementById("searchInput"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); };
+  document.querySelectorAll("[data-series]").forEach((el) => {
+    el.onclick = () => { location.hash = "#/s/" + encodeURIComponent(el.dataset.series); };
+  });
+}
+
+/* ---------- 系列内视频列表 ---------- */
+function renderSeriesDetail() {
+  const cat = state.catalog;
+  const series = (cat.series || []).find((s) => s.id === state.seriesId);
+  if (!series) {
+    document.getElementById("crumbs").innerHTML = `<a href="#/">系列</a> / <b>${esc(state.seriesId || "")}</b>`;
+    document.getElementById("app").innerHTML = `<div class="panel empty">找不到系列：${esc(state.seriesId || "")}，<a href="#/">返回系列列表</a></div>`;
+    return;
+  }
+  const eps = (cat.episodes || []).filter((e) => e.series === series.id);
+  document.getElementById("crumbs").innerHTML = `<a href="#/">系列</a> / <b>${esc(series.title)}</b>`;
+
+  const rows = eps.map((e) => {
+    const part = epSplit(e.id);
+    const f = e.findings || {};
+    const pills = Object.keys(f).filter((k) => f[k]).map((k) => sevPill(k, f[k])).join("");
+    return `<div class="ep-row" data-ep="${esc(e.id)}">
+      <div class="num">${esc(part.num || "·")}</div>
+      <div>
+        <div class="title">${esc(part.topic)} ${statusPill(e.status)}</div>
+        <div class="sub">
+          ${e.yaml_name ? `<span>${esc(e.yaml_name)}</span>` : ""}
+          <span>时长 ${fmtDur(e.duration)}</span>
+          <span>镜头 ${e.shot_count}</span>
+          ${e.built_at ? `<span>构建 ${esc(e.built_at)}</span>` : "<span>尚未构建</span>"}
+        </div>
+      </div>
+      <div class="right">${pills}</div>
+    </div>`;
+  }).join("") || `<div class="panel empty">该系列下还没有视频</div>`;
+
+  document.getElementById("app").innerHTML = `
+    <div class="series-head">
+      <a class="btn ghost" href="#/">← 全部系列</a>
+      <h1>${esc(series.title)}</h1>
+      <div class="meta">
+        <span>${series.episode_count} 集</span>
+        <span>总时长 ${fmtDur(series.duration)}</span>
+        <span>通过 ${series.ok} · 失败 ${series.failed} · 未构建 ${series.unbuilt}</span>
+      </div>
+    </div>
+    <div class="ep-list">${rows}</div>`;
+
+  document.querySelectorAll(".ep-row").forEach((el) => {
     el.onclick = () => { location.hash = "#/ep/" + encodeURIComponent(el.dataset.ep); };
   });
 }
@@ -253,7 +315,7 @@ function evidenceFor(shotId) {
 function renderEpisode() {
   const ep = state.episode;
   if (!ep) { document.getElementById("app").innerHTML = `<div class="panel empty">加载中…</div>`; return; }
-  document.getElementById("crumbs").innerHTML = `<a href="#/">系列总览</a> / <b>${esc(ep.id)}</b> ${statusPill(ep.status)}`;
+  document.getElementById("crumbs").innerHTML = `<a href="#/">系列</a> / <a href="#/s/${encodeURIComponent(ep.series || "")}">${esc(ep.series)}</a> / <b>${esc(ep.id)}</b> ${statusPill(ep.status)}`;
 
   const findings = ep.findings || [];
   const counts = { all: findings.length, error: 0, warning: 0, info: 0 };
@@ -396,7 +458,9 @@ function closeDrawer() {
 
 function render() {
   closeDrawerIfStale();
-  if (state.episode) renderEpisode(); else renderSeries();
+  if (state.episode) renderEpisode();
+  else if (state.seriesId) renderSeriesDetail();
+  else renderHome();
   if (state.episode && state.drawerShot) renderDrawer();
 }
 function closeDrawerIfStale() {

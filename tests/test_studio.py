@@ -87,6 +87,29 @@ class StudioCatalogTests(unittest.TestCase):
         self.assertEqual(by_id["ep-03"]["status"], "unbuilt")
         self.assertEqual(by_id["ep-03"]["shot_count"], 1)
         self.assertIsNone(by_id["ep-03"]["report_path"])
+        self.assertEqual(len(catalog["series"]), 1)
+        self.assertEqual(catalog["series"][0]["id"], "ep")
+        self.assertEqual(catalog["series"][0]["episode_count"], 3)
+
+    def test_series_grouping_by_prefix_and_explicit(self) -> None:
+        shots = [{"id": "open", "narration": "开场", "steps": [{"goto": "/"}]}]
+        _write_demo(self.root, "v4-trial-01-first", shots)
+        _write_demo(self.root, "v4-trial-02-second", shots)
+        (self.root / "value-investing-01.yaml").write_text(
+            yaml.safe_dump({"demo": {"name": "value-investing-01", "series": "价值投资"}, "shots": shots}),
+            encoding="utf-8",
+        )
+        _write_demo(self.root, "loose-demo", shots)
+        catalog = studio.build_catalog(self.root)
+        series = {item["id"]: item for item in catalog["series"]}
+        self.assertEqual(set(series), {"v4-trial", "价值投资", "未分组"})
+        self.assertEqual(series["v4-trial"]["episode_count"], 2)
+        # 「未分组」始终排在最后
+        self.assertEqual(catalog["series"][-1]["id"], "未分组")
+        by_id = {item["id"]: item for item in catalog["episodes"]}
+        self.assertEqual(by_id["v4-trial-02-second"]["series"], "v4-trial")
+        self.assertEqual(by_id["value-investing-01"]["series"], "价值投资")
+        self.assertEqual(by_id["loose-demo"]["series"], "未分组")
 
     def test_latest_report_wins(self) -> None:
         _write_demo(self.root, "ep-01", [{"id": "open", "narration": "开场", "steps": []}])
