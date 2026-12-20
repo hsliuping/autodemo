@@ -130,6 +130,7 @@ autodemo build demo/video.yaml --context demo/demo-context.json --burn
 | `autodemo build <demo.yaml>` | 全流程：录屏 → 配音 → 字幕 → 合成 → 报告（`--artifacts` 时追加多格式产物） |
 | `autodemo preflight <demo.yaml>` | 只跑环境前置检查（`preflight` 声明的环境变量/文件/TCP/HTTP/tools，以及 `demo.login` 登录体检、`demo.disk_min_gb` 磁盘余量与 ffmpeg 探测），不录制不构建 |
 | `autodemo verify <demo.yaml> [--srt x.srt]` | 交付校验：SRT 与 YAML 旁白逐字核对（剥离汉字与 ASCII 间空格属可接受差异）、未解析占位符/未设置环境变量、等待预算与末镜 continuation 提示 |
+| `autodemo voices [--locale zh-CN] [--gender male/female]` | 音色目录（默认男声 `zh-CN-YunxiNeural`，女声如 `zh-CN-XiaoxiaoNeural`）；`demo.voice` 写入目录内 id 即可切换，换音色自动失效旧音频 |
 | `autodemo knowledge [topic]` | 产品内置知识包：`shot-design`（拆镜 vs 一镜到底、连续性规则、常见反例）与 `narration`（开场/功能前说明/三拍叙事/收尾与口播稿写法）；`knowledge` 不带参数列出主题，`--json` 返回机器可读内容 |
 | `autodemo cards serve <dir> [--port 8765]` | 拉起图卡素材静态服务（`demo.cards_dir` 配置后 `record`/`build` 会自动拉起并在结束时关闭） |
 | `autodemo cards lint <dir>` | 图卡素材 lint：卡片目录必须含 `styles.css`、HTML 引用的类名需在样式中定义 |
@@ -241,6 +242,7 @@ shots:
   - id: overview
     tail: 3.0                  # 覆盖全局 tail 的镜头级停留秒数
     allow_freeze: true         # 静态图卡/读屏镜头豁免 FREEZE_FRAME（降级 info）
+    freeze_animations: false   # 镜头级覆盖 demo.freeze_animations（省略则继承全局）
 ```
 
 - 质检新增 `WHITE_SCREEN`（连续 ≥3 帧纯白/无结构画面）、`CUT`/`PAD`（镜头视频超出 target 被裁切 / 不足 target 克隆末帧）与失败现场 `visibility.json`（失败元素祖先链的 display/visibility/opacity 与 collapse 状态）。

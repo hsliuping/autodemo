@@ -1600,6 +1600,7 @@ class McpServerTests(unittest.TestCase):
                 "run_ci",
                 "prepare_release",
                 "get_knowledge",
+                "list_voices",
             },
         )
 

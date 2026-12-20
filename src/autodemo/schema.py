@@ -190,6 +190,7 @@ class Shot:
     continuation: bool = False
     tail: float | None = None       # 覆盖 demo.tail（秒）；None 表示继承全局
     allow_freeze: bool = False      # 图卡/读屏镜头：FREEZE_FRAME 降级为 info
+    freeze_animations: bool | None = None  # 覆盖 demo.freeze_animations；None 表示继承全局
 
 
 @dataclass
@@ -753,6 +754,9 @@ def load_demo(
         allow_freeze = raw.get("allow_freeze", False)
         if not isinstance(allow_freeze, bool):
             raise ValueError(f"镜头 {shot_id}.allow_freeze 必须是布尔值 true/false")
+        freeze_raw = raw.get("freeze_animations")
+        if freeze_raw is not None and not isinstance(freeze_raw, bool):
+            raise ValueError(f"镜头 {shot_id}.freeze_animations 必须是布尔值 true/false 或省略")
 
         shots.append(
             Shot(
@@ -763,6 +767,7 @@ def load_demo(
                 continuation=continuation,
                 tail=float(tail_raw) if tail_raw is not None else None,
                 allow_freeze=allow_freeze,
+                freeze_animations=freeze_raw,
             )
         )
 
@@ -770,6 +775,9 @@ def load_demo(
     rate = d.get("rate", Demo.rate)
     if not isinstance(voice, str) or not voice.strip():
         raise ValueError("demo.voice 必须是非空字符串")
+    from .voices import validate_voice
+
+    voice = validate_voice(voice)
     if not isinstance(rate, str) or not rate.strip():
         raise ValueError("demo.rate 必须是非空字符串")
 

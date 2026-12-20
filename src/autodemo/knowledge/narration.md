@@ -40,7 +40,11 @@
   不要加千分位（`600,001`），也不要把代码改写成中文数字。
 - 避免符号、emoji、HTML、多余空格；TTS 按字朗读，符号会被读成怪音。
 - 每镜旁白独立成完整的话，结尾留停顿；单镜 25–60 字（40 字 ≈ 10 秒）。
-- `voice`/`rate` 全系列统一，不要一支视频一个语速。
+- **音色选择**：默认男声 `zh-CN-YunxiNeural`（阳光自然，适合通用讲解）；
+  女声首选 `zh-CN-XiaoxiaoNeural`（温暖自然），新手引导/活泼风格用 `zh-CN-XiaoyiNeural`，
+  偏正式播报用 `zh-CN-YunyangNeural`；完整目录 `autodemo voices` 或 MCP `list_voices`。
+  **同一系列统一一个 voice + rate**，不要一支视频一个语速；换 voice 会自动失效旧音频（缓存键含 voice）。
+- 不要为了「显得不同」频繁换音色；观众对同一系列应保持同一把「声音」。
 - 旁白逐字写进 YAML 的 `narration`；`verify` 会与 SRT 逐字核对，
   **不要为凑字幕/时长改写旁白**，时长靠 `tail`/`hold` 补。
 

@@ -49,6 +49,7 @@ description: 用 Agent-native 流程驱动 autodemo 生成与质检演示视频�
 - 同一页面拆多镜：第 2 镜起 `continuation: true`（仅 web、非首镜、不与 `fresh_context` 互斥）；末镜不要挂 continuation。
 - 全片结构：开场（钩子+本集看点+进入操作）→ 功能逐段（每个功能前 1–2 句转场说明，按「定位→演示→小结」三拍）→ 收尾（回顾+统一合规声明+下一步）。
 - 单镜旁白 25–60 字、口语短句、术语首次给全称；旁白逐字进 YAML，不要为凑字幕改写。
+- 音色与语速同一系列统一：默认男声 `zh-CN-YunxiNeural`，女声首选 `zh-CN-XiaoxiaoNeural`；完整目录见 MCP `list_voices` / CLI `autodemo voices`。
 - 金融编号（股票代码等）逐字念：YAML 照常写 `600001`，配音时自动拆分 4 位以上数字逐字读，字幕不变。
 - `verify` 的 `STRUCTURE_WARN`（等待预算、末镜 continuation）是结构体检信号，按知识包调整分镜，不要只靠加等待硬撑。
 

@@ -23,6 +23,7 @@ from .cache import artifact_key, is_reusable, mark_reused, read_meta, write_meta
 from .cards import DEFAULT_CARDS_PORT, lint_cards, serve_cards
 from .compose import build_shot_clip, burn_subtitles, clip_cache_key, concat_clips
 from .knowledge import get_guide, list_topics
+from .voices import DEFAULT_VOICE, list_voices
 from .preflight import require_preflight, run_preflight
 from .qc import check_subtitles, check_video_quality, check_white_screen, make_finding
 from .reporting import classify_error, write_failure_context, write_report
@@ -1078,6 +1079,18 @@ def _verify(args) -> dict:
     return result
 
 
+def _voices(args) -> dict:
+    """音色目录：列出可用配音音色（含默认男声与女声）。"""
+    items = list_voices(locale=args.locale or None, gender=args.gender or None)
+    if not getattr(args, "json", False):
+        for item in items:
+            mark = "（默认）" if item["default"] else ""
+            print(f"[音色] {item['id']}{mark}  {item['gender']}  {item['description']}")
+    result = {"status": "ok", "default": DEFAULT_VOICE, "voices": items}
+    result["exit_code"] = 0
+    return result
+
+
 def _knowledge(args) -> dict:
     """知识包：列出主题或输出指定主题全文（如分镜设计指南）。"""
     if args.topic in (None, "", "list"):
@@ -1167,6 +1180,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", help="外部系统生成的 demo-context.json")
     p.add_argument("--srt", default=None, help="待核对的 SRT 路径（省略时只做占位符与结构校验）")
     p.set_defaults(func=_verify)
+
+    p = sub.add_parser("voices", parents=[common], help="音色目录：查看可用的男女声配音音色")
+    p.add_argument("--locale", default=None, help="按语言过滤，如 zh-CN")
+    p.add_argument("--gender", default=None, choices=["male", "female"], help="按性别过滤")
+    p.set_defaults(func=_voices)
 
     p = sub.add_parser("knowledge", parents=[common], help="知识包：查看分镜设计等演示经验")
     p.add_argument("topic", nargs="?", default=None, help="主题 id（省略或 list 列出全部主题）")
